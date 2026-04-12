@@ -26,24 +26,24 @@ const monoTextClass =
   "font-['IBM_Plex_Mono','SFMono-Regular','Consolas','Liberation_Mono',monospace]";
 const diffTableClass = "overflow-auto max-h-[min(78vh,1200px)]";
 const diffRowBaseClass = cn(
-  "grid items-stretch border-t border-[rgba(18,78,102,0.06)] text-[0.88rem]",
+  "grid items-stretch text-[0.8rem] leading-[1.4]",
   monoTextClass,
-  "[grid-template-columns:56px_56px_28px_minmax(0,1fr)]",
-  "max-[760px]:[grid-template-columns:48px_48px_24px_minmax(0,1fr)]",
-  "max-[720px]:[grid-template-columns:44px_44px_24px_minmax(0,1fr)]",
+  "[grid-template-columns:40px_40px_16px_minmax(0,1fr)]",
+  "max-[760px]:[grid-template-columns:36px_36px_16px_minmax(0,1fr)]",
+  "max-[720px]:[grid-template-columns:34px_34px_14px_minmax(0,1fr)]",
 );
 const diffLineCellClass =
-  "select-none border-r border-[rgba(18,78,102,0.08)] px-2 py-2.5 text-right text-[#5f6e79]";
+  "select-none border-r border-[rgba(18,78,102,0.08)] bg-[rgba(18,78,102,0.035)] px-1 py-[6px] text-right text-[0.7rem] leading-[1.3] text-[#6b7883]";
 const diffContentClass = cn(
   monoTextClass,
-  "m-0 overflow-x-auto whitespace-pre-wrap break-words px-[14px] py-2.5",
+  "m-0 overflow-x-auto whitespace-pre-wrap break-words px-2.5 py-[6px] text-[0.8rem] leading-[1.4]",
 );
 
 const rowToneClass: Record<DiffRow["kind"] | "plain", string> = {
-  added: "bg-[#e8fff0]",
-  removed: "bg-[#fff0ec]",
-  unchanged: "bg-[rgba(255,255,255,0.6)]",
-  plain: "bg-[rgba(255,255,255,0.6)]",
+  added: "bg-[#edf9f1]",
+  removed: "bg-[#fff3ef]",
+  unchanged: "bg-[rgba(255,255,255,0.52)]",
+  plain: "bg-[rgba(255,255,255,0.52)]",
 };
 
 const markerToneClass: Record<DiffRow["kind"] | "plain", string> = {
@@ -138,7 +138,7 @@ function renderDiffLineRow(
         diffRowBaseClass,
         toneClass,
         isInteractive &&
-          "cursor-pointer transition duration-150 hover:bg-[rgba(18,78,102,0.08)] focus-visible:bg-[rgba(18,78,102,0.08)] focus-visible:outline-none",
+          "cursor-pointer transition duration-150 hover:bg-[rgba(18,78,102,0.07)] focus-visible:bg-[rgba(18,78,102,0.07)] focus-visible:outline-none",
       )}
       key={key}
       onClick={isInteractive ? () => onLineClick?.(text) : undefined}
@@ -203,14 +203,14 @@ export function DiffViewer({
       : rows;
 
   return (
-    <div className="overflow-hidden rounded-[20px] border border-[rgba(18,78,102,0.12)] bg-[rgba(255,255,255,0.58)]">
-      <div className="grid grid-cols-2 gap-0 bg-[rgba(18,78,102,0.08)] px-4 py-3 text-[0.82rem] font-bold uppercase tracking-[0.08em] text-[#5f6e79] max-[760px]:grid-cols-1 max-[760px]:gap-1">
+    <div className="overflow-hidden rounded-[16px] border border-[rgba(18,78,102,0.12)] bg-[rgba(255,255,255,0.58)]">
+      <div className="grid grid-cols-2 gap-0 border-b border-[rgba(18,78,102,0.08)] bg-[rgba(18,78,102,0.06)] px-2.5 py-1.5 text-[0.69rem] font-bold uppercase tracking-[0.08em] text-[#6b7883] max-[760px]:grid-cols-1 max-[760px]:gap-1">
         <span>{previousLabel}</span>
         <span>{currentLabel}</span>
       </div>
       <div className={diffTableClass}>
         {visibleRows.length === 0 ? (
-          <div className="grid min-h-[200px] place-items-center gap-2 p-6 text-center text-[#5f6e79]">
+          <div className="grid min-h-[140px] place-items-center gap-2 p-4 text-center text-[#5f6e79]">
             <strong className="m-0">No differences in this view.</strong>
             <p className="m-0">Switch to full content to inspect the complete payload.</p>
           </div>

@@ -1075,6 +1075,13 @@ export function HarnessViewerApp() {
               <div className={toolbarControlsClass}>
                 <button
                   className={ghostButtonClass}
+                  onClick={() => void copyText(expandedPayloadLinePreview.expandedText)}
+                  type="button"
+                >
+                  Copy
+                </button>
+                <button
+                  className={ghostButtonClass}
                   onClick={() => setExpandedPayloadLine(null)}
                   type="button"
                 >

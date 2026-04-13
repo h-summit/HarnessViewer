@@ -22,6 +22,7 @@ interface DiffViewerProps {
   currentLabel?: string;
   previousLabel?: string;
   displayMode?: "changes" | "all";
+  diffStrategy?: "line" | "json-top-level-fields";
   truncateLongLines?: boolean;
   truncationLimit?: number;
   foldCommand?: {
@@ -58,6 +59,14 @@ interface JsonTreeModel {
   lines: string[];
   metaByLineNumber: Map<number, JsonLineMeta>;
   foldStartLineByPath: Map<string, number>;
+}
+
+interface JsonTopLevelFieldBlock {
+  key: string;
+  path: string;
+  startLine: number;
+  endLine: number;
+  lines: string[];
 }
 
 interface DiffGapRow {
@@ -271,6 +280,67 @@ function buildJsonTreeModel(text: string): JsonTreeModel | null {
   };
 }
 
+function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function findJsonPathStartLine(model: JsonTreeModel, path: string) {
+  const foldStartLine = model.foldStartLineByPath.get(path);
+  if (foldStartLine) {
+    return foldStartLine;
+  }
+
+  for (const [lineNumber, meta] of model.metaByLineNumber.entries()) {
+    if (meta.path === path) {
+      return lineNumber;
+    }
+  }
+
+  return null;
+}
+
+function buildJsonTopLevelFieldBlocks(
+  text: string,
+  model: JsonTreeModel | null,
+): Map<string, JsonTopLevelFieldBlock> | null {
+  if (
+    !model ||
+    model.lines.length < 3 ||
+    model.lines[0] !== "{" ||
+    model.lines.at(-1) !== "}"
+  ) {
+    return null;
+  }
+
+  const parsed = tryParseTextAsJson(text);
+  if (!isPlainJsonObject(parsed)) {
+    return null;
+  }
+
+  const blocks = new Map<string, JsonTopLevelFieldBlock>();
+
+  for (const key of Object.keys(parsed)) {
+    const path = appendJsonPath("$", key);
+    const startLine = findJsonPathStartLine(model, path);
+    if (!startLine) {
+      return null;
+    }
+
+    const startMeta = model.metaByLineNumber.get(startLine) ?? null;
+    const endLine = startMeta?.fold ? startMeta.fold.endLine : startLine;
+
+    blocks.set(key, {
+      key,
+      path,
+      startLine,
+      endLine,
+      lines: model.lines.slice(startLine - 1, endLine),
+    });
+  }
+
+  return blocks;
+}
+
 function collectFoldablePaths(...models: Array<JsonTreeModel | null>) {
   const paths = new Set<string>();
 
@@ -357,9 +427,14 @@ function isLineInsideCollapsedBlock(
   return false;
 }
 
-function buildRows(previous: string, current: string): DiffRow[] {
-  let leftNumber = 1;
-  let rightNumber = 1;
+function buildRowsFromTextDiff(
+  previous: string,
+  current: string,
+  leftStartNumber = 1,
+  rightStartNumber = 1,
+): DiffRow[] {
+  let leftNumber = leftStartNumber;
+  let rightNumber = rightStartNumber;
   const rows: DiffRow[] = [];
   const parts = diffLines(previous, current);
 
@@ -402,6 +477,95 @@ function buildRows(previous: string, current: string): DiffRow[] {
       rightNumber += 1;
     }
   }
+
+  return rows;
+}
+
+function buildRows(previous: string, current: string): DiffRow[] {
+  return buildRowsFromTextDiff(previous, current);
+}
+
+function buildRowsForJsonFieldBlock(
+  previousBlock: JsonTopLevelFieldBlock | null,
+  currentBlock: JsonTopLevelFieldBlock | null,
+): DiffRow[] {
+  if (!previousBlock && !currentBlock) {
+    return [];
+  }
+
+  if (!previousBlock && currentBlock) {
+    return currentBlock.lines.map((line, index) => ({
+      kind: "added",
+      leftNumber: null,
+      rightNumber: currentBlock.startLine + index,
+      text: line,
+    }));
+  }
+
+  if (previousBlock && !currentBlock) {
+    return previousBlock.lines.map((line, index) => ({
+      kind: "removed",
+      leftNumber: previousBlock.startLine + index,
+      rightNumber: null,
+      text: line,
+    }));
+  }
+
+  return buildRowsFromTextDiff(
+    previousBlock!.lines.join("\n"),
+    currentBlock!.lines.join("\n"),
+    previousBlock!.startLine,
+    currentBlock!.startLine,
+  );
+}
+
+function buildJsonTopLevelFieldRows(
+  previous: string,
+  current: string,
+  previousModel: JsonTreeModel | null,
+  currentModel: JsonTreeModel | null,
+): DiffRow[] | null {
+  const previousBlocks = buildJsonTopLevelFieldBlocks(previous, previousModel);
+  const currentBlocks = buildJsonTopLevelFieldBlocks(current, currentModel);
+
+  if (!previousBlocks || !currentBlocks || !previousModel || !currentModel) {
+    return null;
+  }
+
+  const topLevelKeys = Array.from(
+    new Set([...previousBlocks.keys(), ...currentBlocks.keys()]),
+  ).sort((left, right) => left.localeCompare(right));
+
+  const previousLastLine = previousModel.lines.length;
+  const currentLastLine = currentModel.lines.length;
+  if (topLevelKeys.length === 0 || previousLastLine < 2 || currentLastLine < 2) {
+    return null;
+  }
+
+  const rows: DiffRow[] = [
+    {
+      kind: "unchanged",
+      leftNumber: 1,
+      rightNumber: 1,
+      text: currentModel.lines[0],
+    },
+  ];
+
+  for (const key of topLevelKeys) {
+    rows.push(
+      ...buildRowsForJsonFieldBlock(
+        previousBlocks.get(key) ?? null,
+        currentBlocks.get(key) ?? null,
+      ),
+    );
+  }
+
+  rows.push({
+    kind: "unchanged",
+    leftNumber: previousLastLine,
+    rightNumber: currentLastLine,
+    text: currentModel.lines.at(-1) ?? "}",
+  });
 
   return rows;
 }
@@ -785,6 +949,7 @@ export function DiffViewer({
   currentLabel = "Current",
   previousLabel = "Previous",
   displayMode = "all",
+  diffStrategy = "line",
   truncateLongLines = false,
   truncationLimit = defaultTruncationLimit,
   foldCommand = null,
@@ -818,9 +983,37 @@ export function DiffViewer({
   const collapseStateDisplayMode = collapseState.displayMode;
   const collapseStateCommandNonce = collapseState.commandNonce;
   const collapseStateOverrides = collapseState.overrides;
+  const currentDiffModel = useMemo(
+    () => (diffStrategy === "json-top-level-fields" ? buildJsonTreeModel(current) : null),
+    [current, diffStrategy],
+  );
+  const previousDiffModel = useMemo(
+    () =>
+      diffStrategy === "json-top-level-fields" && previous
+        ? buildJsonTreeModel(previous)
+        : null,
+    [diffStrategy, previous],
+  );
   const rows = useMemo(
-    () => (previous ? buildRows(previous, current) : []),
-    [current, previous],
+    () => {
+      if (!previous) {
+        return [];
+      }
+
+      if (diffStrategy === "json-top-level-fields") {
+        return (
+          buildJsonTopLevelFieldRows(
+            previous,
+            current,
+            previousDiffModel,
+            currentDiffModel,
+          ) ?? buildRows(previous, current)
+        );
+      }
+
+      return buildRows(previous, current);
+    },
+    [current, currentDiffModel, diffStrategy, previous, previousDiffModel],
   );
   const currentOnlyRows = useMemo(
     () =>

@@ -1206,6 +1206,7 @@ export function HarnessViewerApp() {
                   <DiffViewer
                     current={deferredCurrentPanelText}
                     displayMode={displayMode}
+                    diffStrategy={tab === "payload" ? "json-top-level-fields" : "line"}
                     foldCommand={tab === "payload" ? foldCommand : null}
                     onLineClick={tab === "payload" ? setExpandedPayloadLine : null}
                     previous={

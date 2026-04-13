@@ -1,10 +1,10 @@
-import { clearTurns, listTurns } from "@/lib/store";
+import { clearTurns, listTurnSummaries } from "@/lib/store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const calls = await listTurns();
+  const calls = await listTurnSummaries();
   return Response.json({ calls });
 }
 

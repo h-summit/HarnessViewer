@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { RelayConfig } from "@/lib/types";
@@ -11,12 +11,24 @@ const defaultConfig: RelayConfig = {
   codexBaseUrl: "https://api.openai.com/v1",
 };
 
+function buildTempFilePath(filePath: string) {
+  return `${filePath}.${process.pid}.${Date.now()}.${Math.random()
+    .toString(16)
+    .slice(2)}.tmp`;
+}
+
+async function writeFileAtomic(filePath: string, content: string) {
+  const tempFilePath = buildTempFilePath(filePath);
+  await writeFile(tempFilePath, content, "utf8");
+  await rename(tempFilePath, filePath);
+}
+
 async function ensureConfigFile() {
   await mkdir(STORE_DIR, { recursive: true });
   try {
     await readFile(CONFIG_FILE, "utf8");
   } catch {
-    await writeFile(CONFIG_FILE, JSON.stringify(defaultConfig, null, 2), "utf8");
+    await writeFileAtomic(CONFIG_FILE, JSON.stringify(defaultConfig, null, 2));
   }
 }
 
@@ -52,6 +64,6 @@ export async function saveRelayConfig(config: RelayConfig): Promise<RelayConfig>
   };
 
   await ensureConfigFile();
-  await writeFile(CONFIG_FILE, JSON.stringify(nextConfig, null, 2), "utf8");
+  await writeFileAtomic(CONFIG_FILE, JSON.stringify(nextConfig, null, 2));
   return nextConfig;
 }

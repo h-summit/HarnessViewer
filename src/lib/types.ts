@@ -19,7 +19,16 @@ export interface RelayConfig {
   codexBaseUrl: string;
 }
 
-export interface SavedCall {
+export interface SavedCallResponseSummary {
+  status: number;
+  ok: boolean;
+  mode: ResponseMode;
+  contentType: string;
+  preview: string;
+  error: string | null;
+}
+
+export interface SavedCallSummary {
   id: string;
   createdAt: string;
   mode: CaptureMode;
@@ -35,6 +44,10 @@ export interface SavedCall {
   turnSignal: "human" | "followup" | "unknown";
   baseUrl: string;
   upstreamUrl: string;
+  response: SavedCallResponseSummary;
+}
+
+export interface SavedCall extends SavedCallSummary {
   request: {
     method: string;
     originalPayload: unknown;
@@ -42,14 +55,8 @@ export interface SavedCall {
     headers: Record<string, string>;
     incomingHeaders: Record<string, string>;
   };
-  response: {
-    status: number;
-    ok: boolean;
-    mode: ResponseMode;
-    contentType: string;
+  response: SavedCallResponseSummary & {
     body: unknown;
-    preview: string;
-    error: string | null;
   };
 }
 
@@ -68,3 +75,4 @@ export interface ProxyExecutionResult {
 }
 
 export type SavedTurn = SavedCall;
+export type SavedTurnSummary = SavedCallSummary;

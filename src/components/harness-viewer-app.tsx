@@ -1,6 +1,13 @@
 "use client";
 
-import { startTransition, useDeferredValue, useEffect, useState } from "react";
+import {
+  startTransition,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { DiffViewer } from "@/components/diff-viewer";
 import { cn } from "@/lib/cn";
@@ -11,7 +18,12 @@ import {
   REDACTED_JSON_VALUE_MARKER,
   tryParseTextAsJson,
 } from "@/lib/json";
-import type { Provider, RelayConfig, SavedTurn } from "@/lib/types";
+import type {
+  Provider,
+  RelayConfig,
+  SavedTurn,
+  SavedTurnSummary,
+} from "@/lib/types";
 
 type InspectorTab = "payload" | "headers" | "response" | "raw";
 type CompareMode = "previous" | "custom" | "none";
@@ -19,11 +31,11 @@ type DisplayMode = "changes" | "all";
 
 interface GroupedTurn {
   id: string;
-  provider: SavedTurn["provider"];
+  provider: SavedTurnSummary["provider"];
   sessionId: string;
   turnIndex: number;
   model: string;
-  calls: SavedTurn[];
+  calls: SavedTurnSummary[];
   latestAt: string;
 }
 
@@ -202,7 +214,7 @@ function shortId(value: string) {
   return `${value.slice(0, 8)}...${value.slice(-6)}`;
 }
 
-function statusTone(call: SavedTurn) {
+function statusTone(call: SavedTurnSummary) {
   return cn(
     statusPillBaseClass,
     call.response.ok ? "bg-[#e6f7eb] text-[#17623a]" : "bg-[#fde9e4] text-[#a5432c]",
@@ -241,7 +253,7 @@ function inspectorTabLabel(tab: InspectorTab) {
   return tab;
 }
 
-function groupTurns(calls: SavedTurn[]) {
+function groupTurns(calls: SavedTurnSummary[]) {
   const grouped = new Map<string, GroupedTurn>();
 
   for (const call of calls) {
@@ -273,7 +285,7 @@ function groupTurns(calls: SavedTurn[]) {
     .sort((left, right) => right.latestAt.localeCompare(left.latestAt));
 }
 
-function buildSessionOptions(calls: SavedTurn[]) {
+function buildSessionOptions(calls: SavedTurnSummary[]) {
   const sessions = new Map<string, SessionOption>();
 
   for (const call of calls) {
@@ -296,7 +308,7 @@ function buildSessionOptions(calls: SavedTurn[]) {
   );
 }
 
-function sortCallsForComparison(calls: SavedTurn[]) {
+function sortCallsForComparison(calls: SavedTurnSummary[]) {
   return [...calls].sort((left, right) => {
     const createdAtOrder = left.createdAt.localeCompare(right.createdAt);
     if (createdAtOrder !== 0) {
@@ -326,7 +338,10 @@ export function HarnessViewerApp() {
   const [proxyOrigin, setProxyOrigin] = useState("");
   const [selectedProvider, setSelectedProvider] = useState<Provider>("codex");
   const [selectedSessionId, setSelectedSessionId] = useState(ALL_SESSIONS);
-  const [calls, setCalls] = useState<SavedTurn[]>([]);
+  const [calls, setCalls] = useState<SavedTurnSummary[]>([]);
+  const [callDetailsById, setCallDetailsById] = useState<Record<string, SavedTurn>>(
+    {},
+  );
   const [selectedCallId, setSelectedCallId] = useState("");
   const [compareMode, setCompareMode] = useState<CompareMode>("previous");
   const [displayMode, setDisplayMode] = useState<DisplayMode>("all");
@@ -343,18 +358,37 @@ export function HarnessViewerApp() {
   const [busyMessage, setBusyMessage] = useState("Loading relay state...");
   const [errorMessage, setErrorMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
+  const callDetailsRef = useRef<Record<string, SavedTurn>>({});
+  const inFlightCallIdsRef = useRef<Set<string>>(new Set());
 
   async function refreshHistory() {
     const response = await fetch("/api/history", { cache: "no-store" });
-    const json = (await response.json()) as { calls?: SavedTurn[]; turns?: SavedTurn[] };
+    const json = (await response.json()) as {
+      calls?: SavedTurnSummary[];
+      turns?: SavedTurnSummary[];
+    };
     const nextCalls = Array.isArray(json.calls)
       ? json.calls
       : Array.isArray(json.turns)
         ? json.turns
         : [];
+    const nextCallIds = new Set(nextCalls.map((call) => call.id));
+
+    inFlightCallIdsRef.current = new Set(
+      [...inFlightCallIdsRef.current].filter((id) => nextCallIds.has(id)),
+    );
 
     startTransition(() => {
       setCalls(nextCalls);
+      setCallDetailsById((current) => {
+        const nextEntries = Object.fromEntries(
+          Object.entries(current).filter(([id]) => nextCallIds.has(id)),
+        );
+
+        return Object.keys(nextEntries).length === Object.keys(current).length
+          ? current
+          : nextEntries;
+      });
       setSelectedCallId((current) => {
         if (current && nextCalls.some((call) => call.id === current)) {
           return current;
@@ -363,6 +397,51 @@ export function HarnessViewerApp() {
       });
     });
   }
+
+  useEffect(() => {
+    callDetailsRef.current = callDetailsById;
+  }, [callDetailsById]);
+
+  const ensureCallLoaded = useCallback(async (id: string) => {
+    if (
+      !id ||
+      callDetailsRef.current[id] ||
+      inFlightCallIdsRef.current.has(id)
+    ) {
+      return;
+    }
+
+    inFlightCallIdsRef.current.add(id);
+
+    try {
+      const response = await fetch(`/api/history/${encodeURIComponent(id)}`, {
+        cache: "no-store",
+      });
+      const json = (await response.json()) as { turn?: SavedTurn; error?: string };
+
+      if (!response.ok || !json.turn) {
+        throw new Error(json.error || "Failed to load call details.");
+      }
+
+      startTransition(() => {
+        setCallDetailsById((current) => {
+          if (current[id]) {
+            return current;
+          }
+          return {
+            ...current,
+            [id]: json.turn!,
+          };
+        });
+      });
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error ? error.message : "Failed to load call details.",
+      );
+    } finally {
+      inFlightCallIdsRef.current.delete(id);
+    }
+  }, []);
 
   async function refreshConfig() {
     const response = await fetch("/api/config", { cache: "no-store" });
@@ -421,12 +500,15 @@ export function HarnessViewerApp() {
   const visibleCallsForComparison = sortCallsForComparison(visibleCalls);
   const turns = groupTurns(visibleCalls);
   const providerCallOptions = turns.flatMap((turn) => turn.calls);
-  const selectedCall =
+  const selectedCallSummary =
     visibleCalls.find((call) => call.id === selectedCallId) ??
     turns[0]?.calls.at(-1) ??
     null;
-  const selectedTurn = selectedCall
-    ? turns.find((turn) => turn.id === selectedCall.turnId) ?? null
+  const selectedCall = selectedCallSummary
+    ? callDetailsById[selectedCallSummary.id] ?? null
+    : null;
+  const selectedTurn = selectedCallSummary
+    ? turns.find((turn) => turn.id === selectedCallSummary.turnId) ?? null
     : null;
 
   useEffect(() => {
@@ -485,25 +567,43 @@ export function HarnessViewerApp() {
     };
   }, [expandedPayloadLine]);
 
-  const selectedCallIndex = selectedCall
-    ? visibleCallsForComparison.findIndex((call) => call.id === selectedCall.id)
+  const selectedCallIndex = selectedCallSummary
+    ? visibleCallsForComparison.findIndex((call) => call.id === selectedCallSummary.id)
     : -1;
-  const previousCall =
+  const previousCallSummary =
     selectedCallIndex > 0
       ? visibleCallsForComparison[selectedCallIndex - 1]
       : null;
-  const customCompareCall =
+  const customCompareCallSummary =
     providerCallOptions.find((call) => call.id === compareCallId) ?? null;
-  const compareCall =
+  const compareCallSummary =
     compareMode === "previous"
-      ? previousCall
+      ? previousCallSummary
       : compareMode === "custom"
-        ? customCompareCall
+        ? customCompareCallSummary
         : null;
+  const compareCall = compareCallSummary
+    ? callDetailsById[compareCallSummary.id] ?? null
+    : null;
   const supportsDiff = tab === "payload" || tab === "headers";
 
-  const currentPanelText = selectedCall
-    ? tab === "payload"
+  useEffect(() => {
+    if (selectedCallSummary) {
+      void ensureCallLoaded(selectedCallSummary.id);
+    }
+  }, [ensureCallLoaded, selectedCallSummary]);
+
+  useEffect(() => {
+    if (compareCallSummary) {
+      void ensureCallLoaded(compareCallSummary.id);
+    }
+  }, [compareCallSummary, ensureCallLoaded]);
+
+  const isSelectedCallLoading = Boolean(selectedCallSummary && !selectedCall);
+  const isCompareCallLoading = Boolean(compareCallSummary && !compareCall);
+  const currentPanelText = !selectedCall
+    ? ""
+    : tab === "payload"
       ? formatPayloadForDisplay(selectedCall.request.upstreamPayload, hidePayloadNoise)
       : tab === "headers"
         ? formatJson({
@@ -518,11 +618,11 @@ export function HarnessViewerApp() {
               selectedCall.response.body,
             ),
           )
-          : formatMaybeJson(selectedCall.response.body)
-    : "";
+          : formatMaybeJson(selectedCall.response.body);
 
-  const comparePanelText = compareCall
-    ? tab === "payload"
+  const comparePanelText = !compareCall
+    ? null
+    : tab === "payload"
       ? formatPayloadForDisplay(compareCall.request.upstreamPayload, hidePayloadNoise)
       : tab === "headers"
         ? formatJson({
@@ -537,8 +637,7 @@ export function HarnessViewerApp() {
               compareCall.response.body,
             ),
           )
-          : formatMaybeJson(compareCall.response.body)
-    : null;
+          : formatMaybeJson(compareCall.response.body);
 
   const deferredCurrentPanelText = useDeferredValue(currentPanelText);
   const deferredComparePanelText = useDeferredValue(comparePanelText);
@@ -607,6 +706,7 @@ export function HarnessViewerApp() {
 
       startTransition(() => {
         setCalls([]);
+        setCallDetailsById({});
         setSelectedCallId("");
       });
       setSuccessMessage("History cleared.");
@@ -877,7 +977,7 @@ export function HarnessViewerApp() {
                       <button
                         className={cn(
                           "cursor-pointer rounded-[18px] border border-[rgba(18,78,102,0.12)] bg-[rgba(255,255,255,0.7)] p-[14px] text-left transition duration-150 hover:-translate-y-px hover:border-[rgba(18,78,102,0.3)]",
-                          call.id === selectedCall?.id &&
+                          call.id === selectedCallSummary?.id &&
                           "border-[rgba(18,78,102,0.36)] bg-[linear-gradient(180deg,rgba(18,78,102,0.12),rgba(18,78,102,0.06))]",
                         )}
                         key={call.id}
@@ -909,20 +1009,20 @@ export function HarnessViewerApp() {
             <div>
               <p className={sectionLabelClass}>Inspector</p>
               <h2 className={panelTitleClass}>
-                {selectedCall
-                  ? `Turn ${selectedCall.turnIndex} · Call ${selectedCall.callIndex}`
+                {selectedCallSummary
+                  ? `Turn ${selectedCallSummary.turnIndex} · Call ${selectedCallSummary.callIndex}`
                   : "Select a call"}
               </h2>
             </div>
           </div>
 
-          {selectedCall ? (
+          {selectedCallSummary ? (
             <>
               <div className="mb-4 flex flex-wrap gap-2">
-                <span className={summaryChipClass}>{selectedCall.provider}</span>
-                <span className={summaryChipClass}>{selectedCall.model}</span>
-                <span className={summaryChipClass}>session {shortId(selectedCall.sessionId)}</span>
-                <span className={summaryChipClass}>{selectedCall.requestPath}</span>
+                <span className={summaryChipClass}>{selectedCallSummary.provider}</span>
+                <span className={summaryChipClass}>{selectedCallSummary.model}</span>
+                <span className={summaryChipClass}>session {shortId(selectedCallSummary.sessionId)}</span>
+                <span className={summaryChipClass}>{selectedCallSummary.requestPath}</span>
               </div>
 
               <div className="sticky top-0 z-[2] mb-[14px] flex flex-wrap items-center justify-between gap-3 bg-[linear-gradient(180deg,rgba(255,252,246,0.96)_0%,rgba(255,252,246,0.88)_76%,rgba(255,252,246,0)_100%)] py-[10px] pb-[14px] backdrop-blur-[4px] max-[760px]:flex-col max-[760px]:items-stretch">
@@ -1031,7 +1131,7 @@ export function HarnessViewerApp() {
                       >
                         <option value="">Choose a call</option>
                         {providerCallOptions
-                          .filter((call) => call.id !== selectedCall.id)
+                          .filter((call) => call.id !== selectedCallSummary.id)
                           .map((call) => (
                             <option key={call.id} value={call.id}>
                               Turn {call.turnIndex} · Call {call.callIndex} ·{" "}
@@ -1091,24 +1191,40 @@ export function HarnessViewerApp() {
                 {inspectorTabHint(tab)}
               </div>
 
-              {supportsDiff ? (
-                <DiffViewer
-                  current={deferredCurrentPanelText}
-                  displayMode={displayMode}
-                  foldCommand={tab === "payload" ? foldCommand : null}
-                  onLineClick={tab === "payload" ? setExpandedPayloadLine : null}
-                  previous={compareMode === "none" ? null : deferredComparePanelText}
-                  currentLabel="Selected call"
-                  truncateLongLines={tab === "payload" && truncatePayloadLines}
-                  truncationLimit={payloadLineTruncationLimit}
-                  previousLabel={
-                    compareMode === "previous"
-                      ? "Previous call"
-                      : compareMode === "custom"
-                        ? "Compare call"
-                        : "Base"
-                  }
-                />
+              {isSelectedCallLoading ? (
+                <div className="grid min-h-[240px] place-items-center gap-2.5 rounded-[20px] border border-[rgba(18,78,102,0.12)] bg-[rgba(255,255,255,0.58)] p-6 text-center text-[#5f6e79]">
+                  <strong className="m-0">Loading call details...</strong>
+                  <p className="m-0">The list view is loaded. Inspector content is being read on demand.</p>
+                </div>
+              ) : supportsDiff ? (
+                <>
+                  {isCompareCallLoading ? (
+                    <div className="mb-3 rounded-[16px] border border-[rgba(18,78,102,0.1)] bg-[rgba(18,78,102,0.06)] px-[14px] py-3 text-[0.9rem] text-[#5f6e79]">
+                      Loading compare call...
+                    </div>
+                  ) : null}
+                  <DiffViewer
+                    current={deferredCurrentPanelText}
+                    displayMode={displayMode}
+                    foldCommand={tab === "payload" ? foldCommand : null}
+                    onLineClick={tab === "payload" ? setExpandedPayloadLine : null}
+                    previous={
+                      compareMode === "none" || isCompareCallLoading
+                        ? null
+                        : deferredComparePanelText
+                    }
+                    currentLabel="Selected call"
+                    truncateLongLines={tab === "payload" && truncatePayloadLines}
+                    truncationLimit={payloadLineTruncationLimit}
+                    previousLabel={
+                      compareMode === "previous"
+                        ? "Previous call"
+                        : compareMode === "custom"
+                          ? "Compare call"
+                          : "Base"
+                    }
+                  />
+                </>
               ) : (
                 <pre className={plainViewerClass}>{deferredCurrentPanelText}</pre>
               )}

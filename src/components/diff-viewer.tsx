@@ -40,8 +40,8 @@ interface DiffRow {
 
 interface OverviewSegment {
   kind: "added" | "removed";
-  start: number;
-  length: number;
+  top: number;
+  height: number;
 }
 
 interface JsonFoldMeta {
@@ -538,25 +538,56 @@ function renderDiffLineText(
   return renderedParts;
 }
 
-function buildOverviewSegments(rows: DiffRow[]): OverviewSegment[] {
+function measureOverviewSegments(
+  rows: RenderedRowItem[],
+  viewport: HTMLDivElement,
+  rowElements: ReadonlyMap<string, HTMLDivElement>,
+): OverviewSegment[] {
+  const scrollHeight = viewport.scrollHeight;
+  if (scrollHeight <= 0) {
+    return [];
+  }
+
+  const viewportRect = viewport.getBoundingClientRect();
   const segments: OverviewSegment[] = [];
   let currentSegment: OverviewSegment | null = null;
 
-  rows.forEach((row, index) => {
+  rows.forEach((item) => {
+    const element = rowElements.get(item.key);
+    if (!element) {
+      currentSegment = null;
+      return;
+    }
+
+    const { row } = item;
     if (row.kind !== "added" && row.kind !== "removed") {
       currentSegment = null;
       return;
     }
 
-    if (currentSegment && currentSegment.kind === row.kind) {
-      currentSegment.length += 1;
+    const elementRect = element.getBoundingClientRect();
+    const rowTop =
+      (elementRect.top - viewportRect.top + viewport.scrollTop) / scrollHeight;
+    const rowBottom =
+      (elementRect.bottom - viewportRect.top + viewport.scrollTop) / scrollHeight;
+
+    if (
+      currentSegment &&
+      currentSegment.kind === row.kind &&
+      rowTop <= currentSegment.top + currentSegment.height + 0.001
+    ) {
+      const segmentBottom = Math.max(
+        currentSegment.top + currentSegment.height,
+        rowBottom,
+      );
+      currentSegment.height = segmentBottom - currentSegment.top;
       return;
     }
 
     currentSegment = {
       kind: row.kind,
-      start: index,
-      length: 1,
+      top: rowTop,
+      height: Math.max(rowBottom - rowTop, 0),
     };
     segments.push(currentSegment);
   });
@@ -767,6 +798,7 @@ export function DiffViewer({
     top: 0,
     height: 1,
   });
+  const [overviewSegments, setOverviewSegments] = useState<OverviewSegment[]>([]);
   const [stickyPathLabel, setStickyPathLabel] = useState<string | null>(null);
   const [collapseState, setCollapseState] = useState<{
     current: string;
@@ -866,9 +898,6 @@ export function DiffViewer({
   );
   const showScrollOverview =
     Boolean(previous) && displayMode === "all" && fullRenderedRows.length > 0;
-  const overviewSegments = showScrollOverview
-    ? buildOverviewSegments(fullRenderedRows.map((item) => item.row))
-    : [];
   const showStickyPath =
     displayMode === "all" &&
     fullRenderedRows.some((item) => Boolean(item.jsonInfo?.pathLabel));
@@ -920,15 +949,38 @@ export function DiffViewer({
       return;
     }
 
-    const nextHeight = Math.min(Math.max(clientHeight / scrollHeight, 0.08), 1);
-    const rawTop = scrollTop / scrollHeight;
-    const nextTop = Math.min(Math.max(rawTop, 0), Math.max(1 - nextHeight, 0));
+    const scrollableHeight = Math.max(scrollHeight - clientHeight, 0);
+    const nextHeight = Math.min(clientHeight / scrollHeight, 1);
+    const nextTop =
+      scrollableHeight <= 0
+        ? 0
+        : (scrollTop / scrollableHeight) * Math.max(1 - nextHeight, 0);
 
     setViewportThumbStyle({
       top: nextTop,
       height: nextHeight,
     });
   }, []);
+
+  const updateOverviewSegments = useCallback(() => {
+    if (!showScrollOverview) {
+      setOverviewSegments([]);
+      return;
+    }
+
+    const viewport = scrollViewportRef.current;
+    if (!viewport) {
+      return;
+    }
+
+    setOverviewSegments(
+      measureOverviewSegments(
+        fullRenderedRows,
+        viewport,
+        rowElementsRef.current,
+      ),
+    );
+  }, [fullRenderedRows, showScrollOverview]);
 
   const updateStickyPath = useCallback(() => {
     if (!showStickyPath) {
@@ -941,6 +993,7 @@ export function DiffViewer({
       return;
     }
 
+    const viewportRect = viewport.getBoundingClientRect();
     let nextPath = fullRenderedRows[0]?.jsonInfo?.pathLabel ?? null;
     const threshold = viewport.scrollTop + 6;
 
@@ -950,7 +1003,10 @@ export function DiffViewer({
         continue;
       }
 
-      if (element.offsetTop <= threshold) {
+      const elementTop =
+        element.getBoundingClientRect().top - viewportRect.top + viewport.scrollTop;
+
+      if (elementTop <= threshold) {
         nextPath = item.jsonInfo?.pathLabel ?? nextPath;
         continue;
       }
@@ -994,7 +1050,7 @@ export function DiffViewer({
     }
 
     const pointerRatio = (clientY - rect.top) / rect.height;
-    const thumbHeight = Math.min(Math.max(viewportThumbStyle.height, 0.08), 1);
+    const thumbHeight = Math.min(Math.max(viewportThumbStyle.height, 0), 1);
     const thumbTravel = Math.max(1 - thumbHeight, 0.0001);
     const thumbTopRatio = Math.min(
       Math.max(pointerRatio - thumbHeight / 2, 0),
@@ -1037,6 +1093,7 @@ export function DiffViewer({
 
   useEffect(() => {
     const frameId = window.requestAnimationFrame(() => {
+      updateOverviewSegments();
       updateViewportState();
     });
 
@@ -1048,6 +1105,7 @@ export function DiffViewer({
     }
 
     const resizeObserver = new ResizeObserver(() => {
+      updateOverviewSegments();
       updateViewportState();
     });
 
@@ -1063,11 +1121,13 @@ export function DiffViewer({
     current,
     previous,
     displayMode,
+    stickyPathLabel,
     truncateLongLines,
     truncationLimit,
     showScrollOverview,
     showStickyPath,
     fullRenderedRows,
+    updateOverviewSegments,
     updateViewportState,
   ]);
 
@@ -1076,6 +1136,7 @@ export function DiffViewer({
       className={cn(
         diffTableClass,
         "min-w-0 flex-1",
+        "overscroll-y-contain",
         showScrollOverview && hiddenNativeScrollbarClass,
       )}
       onScroll={showScrollOverview || showStickyPath ? updateViewportState : undefined}
@@ -1179,11 +1240,8 @@ export function DiffViewer({
               ref={overviewTrackRef}
             >
               {overviewSegments.map((segment, index) => {
-                const top = (segment.start / fullRenderedRows.length) * 100;
-                const height = Math.max(
-                  (segment.length / fullRenderedRows.length) * 100,
-                  0.7,
-                );
+                const top = segment.top * 100;
+                const height = Math.max(segment.height * 100, 0.7);
 
                 return (
                   <div
@@ -1191,7 +1249,7 @@ export function DiffViewer({
                       "absolute inset-x-0 rounded-full",
                       overviewSegmentToneClass[segment.kind],
                     )}
-                    key={`${segment.kind}-${segment.start}-${segment.length}-${index}`}
+                    key={`${segment.kind}-${segment.top}-${segment.height}-${index}`}
                     style={{
                       top: `${top}%`,
                       height: `${height}%`,
@@ -1204,7 +1262,7 @@ export function DiffViewer({
                 className="pointer-events-none absolute inset-x-0 rounded-full border border-[rgba(18,78,102,0.26)] bg-[rgba(18,78,102,0.14)] shadow-[0_0_0_1px_rgba(255,255,255,0.25)]"
                 style={{
                   top: `${viewportThumbStyle.top * 100}%`,
-                  height: `${Math.max(viewportThumbStyle.height * 100, 8)}%`,
+                  height: `${viewportThumbStyle.height * 100}%`,
                 }}
               />
             </div>

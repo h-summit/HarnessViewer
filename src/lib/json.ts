@@ -1,10 +1,10 @@
 import type { Provider, ResponseMode } from "@/lib/types";
 
+export const REDACTED_JSON_VALUE_MARKER = "__HARNESS_VIEWER_HIDDEN__";
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-
-const OMIT_VALUE = Symbol("omit-json-value");
 
 export function deepSortJson(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -32,40 +32,40 @@ export function cloneJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-function omitJsonKeysInner(
+function redactJsonKeysInner(
   value: unknown,
   hiddenKeys: ReadonlySet<string>,
-): unknown | typeof OMIT_VALUE {
+  replacementValue: unknown,
+): unknown {
   if (Array.isArray(value)) {
-    const next = value
-      .map((entry) => omitJsonKeysInner(entry, hiddenKeys))
-      .filter((entry) => entry !== OMIT_VALUE);
-
-    return next;
+    return value.map((entry) =>
+      redactJsonKeysInner(entry, hiddenKeys, replacementValue),
+    );
   }
 
   if (isRecord(value)) {
     const next = Object.entries(value).reduce<Record<string, unknown>>((result, [key, entry]) => {
       if (hiddenKeys.has(key)) {
+        result[key] = replacementValue;
         return result;
       }
 
-      const normalized = omitJsonKeysInner(entry, hiddenKeys);
-      if (normalized !== OMIT_VALUE) {
-        result[key] = normalized;
-      }
+      result[key] = redactJsonKeysInner(entry, hiddenKeys, replacementValue);
       return result;
     }, {});
 
-    return Object.keys(next).length > 0 ? next : OMIT_VALUE;
+    return next;
   }
 
   return value;
 }
 
-export function omitJsonKeys(value: unknown, hiddenKeys: ReadonlySet<string>): unknown {
-  const normalized = omitJsonKeysInner(value, hiddenKeys);
-  return normalized === OMIT_VALUE ? undefined : normalized;
+export function redactJsonKeys(
+  value: unknown,
+  hiddenKeys: ReadonlySet<string>,
+  replacementValue: unknown = REDACTED_JSON_VALUE_MARKER,
+): unknown {
+  return redactJsonKeysInner(value, hiddenKeys, replacementValue);
 }
 
 export function tryParseJson(text: string): unknown {

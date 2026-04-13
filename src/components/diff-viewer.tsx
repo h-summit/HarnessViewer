@@ -1,10 +1,17 @@
 "use client";
 
-import type { KeyboardEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 
 import { diffLines } from "diff";
 
 import { cn } from "@/lib/cn";
+import { REDACTED_JSON_VALUE_MARKER } from "@/lib/json";
 
 interface DiffViewerProps {
   current: string;
@@ -20,6 +27,12 @@ interface DiffRow {
   leftNumber: number | null;
   rightNumber: number | null;
   text: string;
+}
+
+interface OverviewSegment {
+  kind: "added" | "removed";
+  start: number;
+  length: number;
 }
 
 const monoTextClass =
@@ -51,6 +64,22 @@ const markerToneClass: Record<DiffRow["kind"] | "plain", string> = {
   removed: "bg-[rgba(199,93,77,0.12)] text-[#a5432c]",
   unchanged: "",
   plain: "",
+};
+const hiddenValueBadgeClass =
+  "inline-flex translate-y-[-1px] items-center rounded-[6px] border border-[rgba(199,93,77,0.24)] bg-[linear-gradient(180deg,rgba(199,93,77,0.14)_0%,rgba(199,93,77,0.1)_100%)] px-1.5 py-px text-[0.69rem] font-extrabold uppercase tracking-[0.06em] text-[#a5432c] shadow-[inset_0_1px_0_rgba(255,255,255,0.55)]";
+const hiddenNativeScrollbarClass = cn(
+  "[scrollbar-width:none]",
+  "[-ms-overflow-style:none]",
+  "[&::-webkit-scrollbar]:h-0",
+  "[&::-webkit-scrollbar]:w-0",
+  "[&::-webkit-scrollbar-thumb]:bg-transparent",
+  "[&::-webkit-scrollbar-track]:bg-transparent",
+);
+const overviewTrackClass =
+  "relative h-full w-[10px] overflow-hidden rounded-full border border-[rgba(18,78,102,0.12)] bg-[linear-gradient(180deg,rgba(18,78,102,0.08)_0%,rgba(18,78,102,0.03)_100%)]";
+const overviewSegmentToneClass: Record<OverviewSegment["kind"], string> = {
+  added: "bg-[rgba(86,179,125,0.72)]",
+  removed: "bg-[rgba(199,93,77,0.72)]",
 };
 
 function buildRows(previous: string, current: string): DiffRow[] {
@@ -115,6 +144,54 @@ function handleInteractiveLineKeyDown(
   onLineClick(line);
 }
 
+function renderDiffLineText(text: string) {
+  const markerToken = `"${REDACTED_JSON_VALUE_MARKER}"`;
+  if (!text.includes(markerToken)) {
+    return text || " ";
+  }
+
+  const parts = text.split(markerToken);
+
+  return parts.flatMap((part, index) => {
+    if (index === parts.length - 1) {
+      return [part];
+    }
+
+    return [
+      part,
+      <span className={hiddenValueBadgeClass} key={`hidden-${index}`}>
+        hidden
+      </span>,
+    ];
+  });
+}
+
+function buildOverviewSegments(rows: DiffRow[]): OverviewSegment[] {
+  const segments: OverviewSegment[] = [];
+  let currentSegment: OverviewSegment | null = null;
+
+  rows.forEach((row, index) => {
+    if (row.kind !== "added" && row.kind !== "removed") {
+      currentSegment = null;
+      return;
+    }
+
+    if (currentSegment && currentSegment.kind === row.kind) {
+      currentSegment.length += 1;
+      return;
+    }
+
+    currentSegment = {
+      kind: row.kind,
+      start: index,
+      length: 1,
+    };
+    segments.push(currentSegment);
+  });
+
+  return segments;
+}
+
 function renderDiffLineRow(
   key: string,
   leftNumber: number | null,
@@ -155,7 +232,7 @@ function renderDiffLineRow(
       <div className={cn(diffLineCellClass, "text-center font-black", markerClass)}>
         {marker}
       </div>
-      <pre className={diffContentClass}>{text || " "}</pre>
+      <pre className={diffContentClass}>{renderDiffLineText(text)}</pre>
     </div>
   );
 }
@@ -192,15 +269,129 @@ export function DiffViewer({
   displayMode = "all",
   onLineClick = null,
 }: DiffViewerProps) {
-  if (!previous) {
-    return renderSingle(current, onLineClick);
-  }
-
-  const rows = buildRows(previous, current);
+  const scrollViewportRef = useRef<HTMLDivElement | null>(null);
+  const overviewTrackRef = useRef<HTMLDivElement | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
+  const [viewportThumbStyle, setViewportThumbStyle] = useState({
+    top: 0,
+    height: 1,
+  });
+  const rows = previous ? buildRows(previous, current) : [];
   const visibleRows =
     displayMode === "changes"
       ? rows.filter((row) => row.kind !== "unchanged")
       : rows;
+  const showScrollOverview = displayMode === "all" && rows.length > 0;
+  const overviewSegments = showScrollOverview ? buildOverviewSegments(rows) : [];
+
+  function updateViewportThumb() {
+    const element = scrollViewportRef.current;
+    if (!element) {
+      return;
+    }
+
+    const { clientHeight, scrollHeight, scrollTop } = element;
+    if (scrollHeight <= 0 || clientHeight <= 0) {
+      setViewportThumbStyle({
+        top: 0,
+        height: 1,
+      });
+      return;
+    }
+
+    const nextHeight = Math.min(Math.max(clientHeight / scrollHeight, 0.08), 1);
+    const rawTop = scrollTop / scrollHeight;
+    const nextTop = Math.min(Math.max(rawTop, 0), Math.max(1 - nextHeight, 0));
+
+    setViewportThumbStyle({
+      top: nextTop,
+      height: nextHeight,
+    });
+  }
+
+  function scrollViewportFromTrackPointer(clientY: number) {
+    const viewport = scrollViewportRef.current;
+    const track = overviewTrackRef.current;
+    if (!viewport || !track) {
+      return;
+    }
+
+    const rect = track.getBoundingClientRect();
+    if (rect.height <= 0) {
+      return;
+    }
+
+    const pointerRatio = (clientY - rect.top) / rect.height;
+    const thumbHeight = Math.min(Math.max(viewportThumbStyle.height, 0.08), 1);
+    const thumbTravel = Math.max(1 - thumbHeight, 0.0001);
+    const thumbTopRatio = Math.min(
+      Math.max(pointerRatio - thumbHeight / 2, 0),
+      thumbTravel,
+    );
+    const scrollableHeight = Math.max(
+      viewport.scrollHeight - viewport.clientHeight,
+      0,
+    );
+    const nextScrollTop = (thumbTopRatio / thumbTravel) * scrollableHeight;
+
+    viewport.scrollTop = nextScrollTop;
+    updateViewportThumb();
+  }
+
+  function handleOverviewPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    activePointerIdRef.current = event.pointerId;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    scrollViewportFromTrackPointer(event.clientY);
+  }
+
+  function handleOverviewPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    if (activePointerIdRef.current !== event.pointerId) {
+      return;
+    }
+
+    scrollViewportFromTrackPointer(event.clientY);
+  }
+
+  function handleOverviewPointerEnd(event: ReactPointerEvent<HTMLDivElement>) {
+    if (activePointerIdRef.current !== event.pointerId) {
+      return;
+    }
+
+    activePointerIdRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  }
+
+  useEffect(() => {
+    const frameId = window.requestAnimationFrame(() => {
+      updateViewportThumb();
+    });
+
+    const element = scrollViewportRef.current;
+    if (!element || typeof ResizeObserver === "undefined") {
+      return () => {
+        window.cancelAnimationFrame(frameId);
+      };
+    }
+
+    const resizeObserver = new ResizeObserver(() => {
+      updateViewportThumb();
+    });
+
+    resizeObserver.observe(element);
+    window.addEventListener("resize", updateViewportThumb);
+
+    return () => {
+      window.cancelAnimationFrame(frameId);
+      resizeObserver.disconnect();
+      window.removeEventListener("resize", updateViewportThumb);
+    };
+  }, [current, previous, displayMode]);
+
+  if (!previous) {
+    return renderSingle(current, onLineClick);
+  }
 
   return (
     <div className="overflow-hidden rounded-[16px] border border-[rgba(18,78,102,0.12)] bg-[rgba(255,255,255,0.58)]">
@@ -208,26 +399,79 @@ export function DiffViewer({
         <span>{previousLabel}</span>
         <span>{currentLabel}</span>
       </div>
-      <div className={diffTableClass}>
-        {visibleRows.length === 0 ? (
-          <div className="grid min-h-[140px] place-items-center gap-2 p-4 text-center text-[#5f6e79]">
-            <strong className="m-0">No differences in this view.</strong>
-            <p className="m-0">Switch to full content to inspect the complete payload.</p>
+      <div className="flex items-stretch gap-0">
+        <div
+          className={cn(
+            diffTableClass,
+            "min-w-0 flex-1",
+            showScrollOverview && hiddenNativeScrollbarClass,
+          )}
+          onScroll={showScrollOverview ? updateViewportThumb : undefined}
+          ref={scrollViewportRef}
+        >
+          {visibleRows.length === 0 ? (
+            <div className="grid min-h-[140px] place-items-center gap-2 p-4 text-center text-[#5f6e79]">
+              <strong className="m-0">No differences in this view.</strong>
+              <p className="m-0">Switch to full content to inspect the complete payload.</p>
+            </div>
+          ) : (
+            visibleRows.map((row, index) => (
+              renderDiffLineRow(
+                `${index}-${row.leftNumber ?? "x"}-${row.rightNumber ?? "x"}-${row.text}`,
+                row.leftNumber,
+                row.rightNumber,
+                row.kind === "added" ? "+" : row.kind === "removed" ? "-" : " ",
+                row.text,
+                rowToneClass[row.kind],
+                markerToneClass[row.kind],
+                onLineClick,
+              )
+            ))
+          )}
+        </div>
+
+        {showScrollOverview ? (
+          <div className="flex w-4 shrink-0 items-stretch justify-center border-l border-[rgba(18,78,102,0.08)] bg-[rgba(18,78,102,0.025)] py-1">
+            <div
+              className={cn(
+                overviewTrackClass,
+                "cursor-pointer touch-none select-none",
+              )}
+              onPointerCancel={handleOverviewPointerEnd}
+              onPointerDown={handleOverviewPointerDown}
+              onPointerMove={handleOverviewPointerMove}
+              onPointerUp={handleOverviewPointerEnd}
+              ref={overviewTrackRef}
+            >
+              {overviewSegments.map((segment, index) => {
+                const top = (segment.start / rows.length) * 100;
+                const height = Math.max((segment.length / rows.length) * 100, 0.7);
+
+                return (
+                  <div
+                    className={cn(
+                      "absolute inset-x-0 rounded-full",
+                      overviewSegmentToneClass[segment.kind],
+                    )}
+                    key={`${segment.kind}-${segment.start}-${segment.length}-${index}`}
+                    style={{
+                      top: `${top}%`,
+                      height: `${height}%`,
+                    }}
+                  />
+                );
+              })}
+
+              <div
+                className="pointer-events-none absolute inset-x-0 rounded-full border border-[rgba(18,78,102,0.26)] bg-[rgba(18,78,102,0.14)] shadow-[0_0_0_1px_rgba(255,255,255,0.25)]"
+                style={{
+                  top: `${viewportThumbStyle.top * 100}%`,
+                  height: `${Math.max(viewportThumbStyle.height * 100, 8)}%`,
+                }}
+              />
+            </div>
           </div>
-        ) : (
-          visibleRows.map((row, index) => (
-            renderDiffLineRow(
-              `${index}-${row.leftNumber ?? "x"}-${row.rightNumber ?? "x"}-${row.text}`,
-              row.leftNumber,
-              row.rightNumber,
-              row.kind === "added" ? "+" : row.kind === "removed" ? "-" : " ",
-              row.text,
-              rowToneClass[row.kind],
-              markerToneClass[row.kind],
-              onLineClick,
-            )
-          ))
-        )}
+        ) : null}
       </div>
     </div>
   );

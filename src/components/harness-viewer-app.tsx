@@ -7,7 +7,8 @@ import { cn } from "@/lib/cn";
 import {
   extractDisplayResponseBody,
   formatJson,
-  omitJsonKeys,
+  redactJsonKeys,
+  REDACTED_JSON_VALUE_MARKER,
   tryParseTextAsJson,
 } from "@/lib/json";
 import type { Provider, RelayConfig, SavedTurn } from "@/lib/types";
@@ -111,7 +112,7 @@ function formatPayloadForDisplay(value: unknown, hideNoiseFields: boolean): stri
   const normalizedValue =
     typeof value === "string" ? (tryParseTextAsJson(value) ?? value) : value;
 
-  return formatMaybeJson(omitJsonKeys(normalizedValue, hiddenPayloadKeys));
+  return formatMaybeJson(redactJsonKeys(normalizedValue, hiddenPayloadKeys));
 }
 
 function extractJsonStringValue(line: string): string | null {
@@ -180,11 +181,13 @@ function expandEscapedLineBreaks(value: string): string {
 function buildPayloadLinePreview(line: string) {
   const parsedValue = extractJsonStringValue(line);
   const key = extractJsonLineKey(line);
+  const normalizedValue =
+    parsedValue === REDACTED_JSON_VALUE_MARKER ? "hidden" : parsedValue;
 
   return {
     key,
     originalLine: line,
-    expandedText: expandEscapedLineBreaks(parsedValue ?? line),
+    expandedText: expandEscapedLineBreaks(normalizedValue ?? line),
   };
 }
 

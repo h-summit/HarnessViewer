@@ -35,6 +35,19 @@ interface OverviewSegment {
   length: number;
 }
 
+interface DiffGapRow {
+  kind: "gap";
+  omittedCount: number;
+}
+
+type VisibleDiffRow =
+  | {
+      kind: "row";
+      row: DiffRow;
+      sourceIndex: number;
+    }
+  | DiffGapRow;
+
 const monoTextClass =
   "font-['IBM_Plex_Mono','SFMono-Regular','Consolas','Liberation_Mono',monospace]";
 const diffTableClass = "overflow-auto max-h-[min(78vh,1200px)]";
@@ -81,6 +94,7 @@ const overviewSegmentToneClass: Record<OverviewSegment["kind"], string> = {
   added: "bg-[rgba(86,179,125,0.72)]",
   removed: "bg-[rgba(199,93,77,0.72)]",
 };
+const changesContextRows = 3;
 
 function buildRows(previous: string, current: string): DiffRow[] {
   let leftNumber = 1;
@@ -192,6 +206,58 @@ function buildOverviewSegments(rows: DiffRow[]): OverviewSegment[] {
   return segments;
 }
 
+function buildChangeWindows(rows: DiffRow[], contextRowCount: number): VisibleDiffRow[] {
+  const changedIndices = rows.flatMap((row, index) =>
+    row.kind === "unchanged" ? [] : [index],
+  );
+
+  if (changedIndices.length === 0) {
+    return [];
+  }
+
+  const windows: Array<{ start: number; end: number }> = [];
+
+  for (const changedIndex of changedIndices) {
+    const nextWindow = {
+      start: Math.max(changedIndex - contextRowCount, 0),
+      end: Math.min(changedIndex + contextRowCount, rows.length - 1),
+    };
+    const previousWindow = windows.at(-1);
+
+    if (!previousWindow || nextWindow.start > previousWindow.end + 1) {
+      windows.push(nextWindow);
+      continue;
+    }
+
+    previousWindow.end = Math.max(previousWindow.end, nextWindow.end);
+  }
+
+  const visibleRows: VisibleDiffRow[] = [];
+
+  windows.forEach((window, windowIndex) => {
+    if (windowIndex > 0) {
+      const previousWindow = windows[windowIndex - 1];
+      const omittedCount = window.start - previousWindow.end - 1;
+      if (omittedCount > 0) {
+        visibleRows.push({
+          kind: "gap",
+          omittedCount,
+        });
+      }
+    }
+
+    for (let rowIndex = window.start; rowIndex <= window.end; rowIndex += 1) {
+      visibleRows.push({
+        kind: "row",
+        row: rows[rowIndex],
+        sourceIndex: rowIndex,
+      });
+    }
+  });
+
+  return visibleRows;
+}
+
 function renderDiffLineRow(
   key: string,
   leftNumber: number | null,
@@ -261,6 +327,30 @@ function renderSingle(
   );
 }
 
+function renderGapRow(key: string, omittedCount: number) {
+  return (
+    <div
+      className={cn(
+        diffRowBaseClass,
+        "bg-[linear-gradient(180deg,rgba(18,78,102,0.045)_0%,rgba(18,78,102,0.02)_100%)] text-[#5f6e79]",
+      )}
+      key={key}
+    >
+      <div
+        className={cn(
+          diffLineCellClass,
+          "col-span-3 border-r border-[rgba(18,78,102,0.08)] bg-[rgba(18,78,102,0.05)] text-center font-bold tracking-[0.04em]",
+        )}
+      >
+        ...
+      </div>
+      <div className="px-2.5 py-[6px] text-[0.76rem] font-semibold italic leading-[1.4] text-[#5f6e79]">
+        {omittedCount} unchanged {omittedCount === 1 ? "line" : "lines"} hidden
+      </div>
+    </div>
+  );
+}
+
 export function DiffViewer({
   current,
   previous,
@@ -279,8 +369,12 @@ export function DiffViewer({
   const rows = previous ? buildRows(previous, current) : [];
   const visibleRows =
     displayMode === "changes"
-      ? rows.filter((row) => row.kind !== "unchanged")
-      : rows;
+      ? buildChangeWindows(rows, changesContextRows)
+      : rows.map((row, index) => ({
+          kind: "row" as const,
+          row,
+          sourceIndex: index,
+        }));
   const showScrollOverview = displayMode === "all" && rows.length > 0;
   const overviewSegments = showScrollOverview ? buildOverviewSegments(rows) : [];
 
@@ -415,9 +509,14 @@ export function DiffViewer({
               <p className="m-0">Switch to full content to inspect the complete payload.</p>
             </div>
           ) : (
-            visibleRows.map((row, index) => (
-              renderDiffLineRow(
-                `${index}-${row.leftNumber ?? "x"}-${row.rightNumber ?? "x"}-${row.text}`,
+            visibleRows.map((item, index) => {
+              if (item.kind === "gap") {
+                return renderGapRow(`gap-${index}-${item.omittedCount}`, item.omittedCount);
+              }
+
+              const { row, sourceIndex } = item;
+              return renderDiffLineRow(
+                `${sourceIndex}-${row.leftNumber ?? "x"}-${row.rightNumber ?? "x"}-${row.text}`,
                 row.leftNumber,
                 row.rightNumber,
                 row.kind === "added" ? "+" : row.kind === "removed" ? "-" : " ",
@@ -425,8 +524,8 @@ export function DiffViewer({
                 rowToneClass[row.kind],
                 markerToneClass[row.kind],
                 onLineClick,
-              )
-            ))
+              );
+            })
           )}
         </div>
 

@@ -38,6 +38,7 @@ const defaultRelayConfig: RelayConfig = {
 };
 const ALL_SESSIONS = "__all_sessions__";
 const hiddenPayloadKeys = new Set(["encrypted_content"]);
+const payloadLineTruncationLimit = 1000;
 
 const serifTextClass = "font-['Iowan_Old_Style','Palatino_Linotype',serif]";
 const monoTextClass =
@@ -219,7 +220,7 @@ function statusMessageTone(kind: "success" | "error") {
 
 function inspectorTabHint(tab: InspectorTab) {
   if (tab === "payload") {
-    return "Payload shows the captured request body. In the current transparent relay, the client payload and upstream payload are identical, so they are merged into one view. Click a payload line to expand escaped multi-line string values.";
+    return "Payload shows the captured request body. In the current transparent relay, the client payload and upstream payload are identical, so they are merged into one view. Click a payload line to expand escaped multi-line string values. Long lines can be truncated in-place without changing diff matching.";
   }
 
   if (tab === "headers") {
@@ -332,6 +333,7 @@ export function HarnessViewerApp() {
   const [compareCallId, setCompareCallId] = useState("");
   const [tab, setTab] = useState<InspectorTab>("payload");
   const [hidePayloadNoise, setHidePayloadNoise] = useState(false);
+  const [truncatePayloadLines, setTruncatePayloadLines] = useState(true);
   const [expandedPayloadLine, setExpandedPayloadLine] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(true);
   const [busyMessage, setBusyMessage] = useState("Loading relay state...");
@@ -459,6 +461,7 @@ export function HarnessViewerApp() {
     selectedProvider,
     selectedSessionId,
     tab,
+    truncatePayloadLines,
   ]);
 
   useEffect(() => {
@@ -940,20 +943,36 @@ export function HarnessViewerApp() {
                 {supportsDiff ? (
                   <div className={diffControlsClass}>
                     {tab === "payload" ? (
-                      <button
-                        aria-pressed={hidePayloadNoise}
-                        className={cn(
-                          toolbarTabBaseClass,
-                          "min-w-[172px] shrink-0 whitespace-nowrap text-center",
-                          hidePayloadNoise
-                            ? toolbarTabActiveClass
-                            : toolbarTabInactiveClass,
-                        )}
-                        onClick={() => setHidePayloadNoise((current) => !current)}
-                        type="button"
-                      >
-                        {hidePayloadNoise ? "Show noise fields" : "Hide noise fields"}
-                      </button>
+                      <>
+                        <button
+                          aria-pressed={hidePayloadNoise}
+                          className={cn(
+                            toolbarTabBaseClass,
+                            "min-w-[172px] shrink-0 whitespace-nowrap text-center",
+                            hidePayloadNoise
+                              ? toolbarTabActiveClass
+                              : toolbarTabInactiveClass,
+                          )}
+                          onClick={() => setHidePayloadNoise((current) => !current)}
+                          type="button"
+                        >
+                          {hidePayloadNoise ? "Show noise fields" : "Hide noise fields"}
+                        </button>
+                        <button
+                          aria-pressed={truncatePayloadLines}
+                          className={cn(
+                            toolbarTabBaseClass,
+                            "min-w-[184px] shrink-0 whitespace-nowrap text-center",
+                            truncatePayloadLines
+                              ? toolbarTabActiveClass
+                              : toolbarTabInactiveClass,
+                          )}
+                          onClick={() => setTruncatePayloadLines((current) => !current)}
+                          type="button"
+                        >
+                          {truncatePayloadLines ? "Show full lines" : "Truncate long lines"}
+                        </button>
+                      </>
                     ) : null}
 
                     <div className={modeToggleClass} role="tablist" aria-label="Diff display mode">
@@ -1027,6 +1046,8 @@ export function HarnessViewerApp() {
                   onLineClick={tab === "payload" ? setExpandedPayloadLine : null}
                   previous={compareMode === "none" ? null : deferredComparePanelText}
                   currentLabel="Selected call"
+                  truncateLongLines={tab === "payload" && truncatePayloadLines}
+                  truncationLimit={payloadLineTruncationLimit}
                   previousLabel={
                     compareMode === "previous"
                       ? "Previous call"

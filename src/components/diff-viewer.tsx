@@ -4,6 +4,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type ReactNode,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
@@ -19,6 +20,8 @@ interface DiffViewerProps {
   currentLabel?: string;
   previousLabel?: string;
   displayMode?: "changes" | "all";
+  truncateLongLines?: boolean;
+  truncationLimit?: number;
   onLineClick?: ((line: string) => void) | null;
 }
 
@@ -95,6 +98,17 @@ const overviewSegmentToneClass: Record<OverviewSegment["kind"], string> = {
   removed: "bg-[rgba(199,93,77,0.72)]",
 };
 const changesContextRows = 3;
+const defaultTruncationLimit = 1000;
+
+type DiffLineToken =
+  | {
+      kind: "text";
+      value: string;
+    }
+  | {
+      kind: "badge";
+      label: "hidden";
+    };
 
 function buildRows(previous: string, current: string): DiffRow[] {
   let leftNumber = 1;
@@ -158,26 +172,123 @@ function handleInteractiveLineKeyDown(
   onLineClick(line);
 }
 
-function renderDiffLineText(text: string) {
+function renderLineBadge(label: "hidden" | "truncated", key: string, className?: string) {
+  return (
+    <span className={cn(hiddenValueBadgeClass, className)} key={key}>
+      {label}
+    </span>
+  );
+}
+
+function buildDiffLineTokens(text: string): DiffLineToken[] {
   const markerToken = `"${REDACTED_JSON_VALUE_MARKER}"`;
   if (!text.includes(markerToken)) {
-    return text || " ";
+    return [
+      {
+        kind: "text",
+        value: text,
+      },
+    ];
   }
 
   const parts = text.split(markerToken);
 
-  return parts.flatMap((part, index) => {
+  return parts.flatMap<DiffLineToken>((part, index) => {
     if (index === parts.length - 1) {
-      return [part];
+      return [
+        {
+          kind: "text",
+          value: part,
+        },
+      ];
     }
 
     return [
-      part,
-      <span className={hiddenValueBadgeClass} key={`hidden-${index}`}>
-        hidden
-      </span>,
+      {
+        kind: "text",
+        value: part,
+      },
+      {
+        kind: "badge",
+        label: "hidden",
+      },
     ];
   });
+}
+
+function truncateDiffLineTokens(tokens: DiffLineToken[], limit: number) {
+  let remainingCharacters = limit;
+  let truncated = false;
+  const visibleTokens: DiffLineToken[] = [];
+
+  for (const token of tokens) {
+    if (remainingCharacters <= 0) {
+      truncated = true;
+      break;
+    }
+
+    if (token.kind === "badge") {
+      visibleTokens.push(token);
+      continue;
+    }
+
+    if (token.value.length <= remainingCharacters) {
+      visibleTokens.push(token);
+      remainingCharacters -= token.value.length;
+      continue;
+    }
+
+    visibleTokens.push({
+      kind: "text",
+      value: token.value.slice(0, remainingCharacters),
+    });
+    truncated = true;
+    break;
+  }
+
+  return {
+    visibleTokens,
+    truncated,
+  };
+}
+
+function renderDiffLineText(
+  text: string,
+  truncateLongLines: boolean,
+  truncationLimit: number,
+): ReactNode {
+  const tokens = buildDiffLineTokens(text);
+  const { visibleTokens, truncated } = truncateLongLines
+    ? truncateDiffLineTokens(tokens, truncationLimit)
+    : {
+        visibleTokens: tokens,
+        truncated: false,
+      };
+  const renderedParts = visibleTokens.flatMap<ReactNode>((token, index) => {
+    if (token.kind === "text") {
+      return [token.value];
+    }
+
+    return [renderLineBadge(token.label, `hidden-${index}`)];
+  });
+
+  if (truncated) {
+    renderedParts.push(renderLineBadge("truncated", "truncated", "ml-1.5"));
+  }
+
+  if (renderedParts.length === 0) {
+    return " ";
+  }
+
+  if (
+    renderedParts.length === 1 &&
+    typeof renderedParts[0] === "string" &&
+    renderedParts[0] === ""
+  ) {
+    return " ";
+  }
+
+  return renderedParts;
 }
 
 function buildOverviewSegments(rows: DiffRow[]): OverviewSegment[] {
@@ -266,6 +377,8 @@ function renderDiffLineRow(
   text: string,
   toneClass: string,
   markerClass: string,
+  truncateLongLines: boolean,
+  truncationLimit: number,
   onLineClick: ((line: string) => void) | null | undefined,
 ) {
   const isInteractive = Boolean(onLineClick && text.trim());
@@ -298,13 +411,17 @@ function renderDiffLineRow(
       <div className={cn(diffLineCellClass, "text-center font-black", markerClass)}>
         {marker}
       </div>
-      <pre className={diffContentClass}>{renderDiffLineText(text)}</pre>
+      <pre className={diffContentClass}>
+        {renderDiffLineText(text, truncateLongLines, truncationLimit)}
+      </pre>
     </div>
   );
 }
 
 function renderSingle(
   text: string,
+  truncateLongLines: boolean,
+  truncationLimit: number,
   onLineClick: ((line: string) => void) | null | undefined,
 ) {
   const lines = text.split("\n");
@@ -320,6 +437,8 @@ function renderSingle(
           line,
           rowToneClass.plain,
           markerToneClass.plain,
+          truncateLongLines,
+          truncationLimit,
           onLineClick,
         )
       ))}
@@ -357,6 +476,8 @@ export function DiffViewer({
   currentLabel = "Current",
   previousLabel = "Previous",
   displayMode = "all",
+  truncateLongLines = false,
+  truncationLimit = defaultTruncationLimit,
   onLineClick = null,
 }: DiffViewerProps) {
   const scrollViewportRef = useRef<HTMLDivElement | null>(null);
@@ -481,10 +602,10 @@ export function DiffViewer({
       resizeObserver.disconnect();
       window.removeEventListener("resize", updateViewportThumb);
     };
-  }, [current, previous, displayMode]);
+  }, [current, previous, displayMode, truncateLongLines, truncationLimit]);
 
   if (!previous) {
-    return renderSingle(current, onLineClick);
+    return renderSingle(current, truncateLongLines, truncationLimit, onLineClick);
   }
 
   return (
@@ -523,6 +644,8 @@ export function DiffViewer({
                 row.text,
                 rowToneClass[row.kind],
                 markerToneClass[row.kind],
+                truncateLongLines,
+                truncationLimit,
                 onLineClick,
               );
             })

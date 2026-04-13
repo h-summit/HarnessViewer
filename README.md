@@ -1,5 +1,7 @@
 # harness_viewer
 
+[中文](./README.md) | [English](./README.en.md)
+
 `harness_viewer` 是一个用于研究 coding agent harness 的本地可视化工具。它把 Claude Code 或 Codex 的 API base URL 指到本地代理，截获每一次请求和响应，保存下来，再把相邻两次 payload 做 diff，可视化地展示 agent harness 在每一步到底发了什么。
 
 ## 用途

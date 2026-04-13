@@ -15,6 +15,30 @@
 
 如果你在研究 agent harness、context engineering、tool loop 或 prompt 编排，这个库就是一个“抓包 + diff + 浏览器可视化”的本地观察窗口。
 
+## 界面预览
+
+### 配置界面
+
+![Harness Viewer setup view](./public/setup-view.png)
+
+这张图展示的是启动后的配置区，主要用于把 agent 客户端接到本地 relay：
+
+- 顶部的 provider 切换可在 `Claude Code` 和 `Codex` 之间切换。
+- 中间会直接显示当前 provider 对应的 relay URL 和 upstream URL，方便复制和核对。
+- 下方的步骤卡片给出最短接入流程：启动 viewer、替换客户端 base URL、开始使用 agent。
+- 最下面的输入框用于修改真实上游地址，`Save upstream URL` 会把配置保存到本地。
+
+### Viewer 界面
+
+![Harness Viewer viewer view](./public/viewer-view.png)
+
+这张图展示的是实际查看 payload 和 diff 的主工作区：
+
+- 左侧 `Navigation` 用来按 session、turn、call 浏览已捕获的请求历史。
+- 右侧 `Inspector` 是核心阅读区域，可以切换 `payload`、`headers`、`response`、`raw response`。
+- Inspector 顶部的按钮用于控制 diff 行为，例如隐藏噪音字段、长行显示方式、`Changes only` / `Full text`、以及比较基准。
+- 中央的大视图会高亮当前 call 相比对比目标的差异，方便观察 harness 每一步新增、删除或改写了哪些内容。
+
 ## 配置
 
 ### 环境搭建

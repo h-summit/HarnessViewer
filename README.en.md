@@ -15,6 +15,30 @@ The goal of this repository is not to be a general API gateway. Instead, it is m
 
 If you are studying agent harnesses, context engineering, tool loops, or prompt orchestration, this repository is a local observation window for "packet capture + diff + browser visualization."
 
+## Interface Preview
+
+### Setup View
+
+![Harness Viewer setup view](./public/setup-view.png)
+
+This screenshot shows the configuration area after startup. It is mainly used to connect your agent client to the local relay:
+
+- The provider switch at the top lets you switch between `Claude Code` and `Codex`.
+- The middle section directly shows the relay URL and upstream URL for the current provider, so they are easy to copy and verify.
+- The step cards below give the shortest onboarding flow: start the viewer, replace the client's base URL, and begin using the agent.
+- The input field at the bottom is used to modify the real upstream address, and `Save upstream URL` persists the configuration locally.
+
+### Viewer View
+
+![Harness Viewer viewer view](./public/viewer-view.png)
+
+This screenshot shows the main workspace for actually inspecting payloads and diffs:
+
+- The `Navigation` panel on the left is used to browse captured request history by session, turn, and call.
+- The `Inspector` on the right is the main reading area, where you can switch between `payload`, `headers`, `response`, and `raw response`.
+- The buttons at the top of the Inspector control diff behavior, such as hiding noise fields, long-line display mode, `Changes only` / `Full text`, and the comparison target.
+- The large central view highlights the differences between the current call and the selected comparison target, making it easier to see what the harness added, removed, or rewrote at each step.
+
 ## Configuration
 
 ### Environment Setup

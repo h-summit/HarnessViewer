@@ -334,6 +334,10 @@ export function HarnessViewerApp() {
   const [tab, setTab] = useState<InspectorTab>("payload");
   const [hidePayloadNoise, setHidePayloadNoise] = useState(false);
   const [truncatePayloadLines, setTruncatePayloadLines] = useState(true);
+  const [foldCommand, setFoldCommand] = useState<{
+    action: "expand-all" | "collapse-all";
+    nonce: number;
+  } | null>(null);
   const [expandedPayloadLine, setExpandedPayloadLine] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(true);
   const [busyMessage, setBusyMessage] = useState("Loading relay state...");
@@ -502,38 +506,38 @@ export function HarnessViewerApp() {
     ? tab === "payload"
       ? formatPayloadForDisplay(selectedCall.request.upstreamPayload, hidePayloadNoise)
       : tab === "headers"
-          ? formatJson({
-              incoming: selectedCall.request.incomingHeaders,
-              upstream: selectedCall.request.headers,
-            })
-          : tab === "response"
-            ? formatMaybeJson(
-                extractDisplayResponseBody(
-                  selectedCall.provider,
-                  selectedCall.response.mode,
-                  selectedCall.response.body,
-                ),
-              )
-            : formatMaybeJson(selectedCall.response.body)
+        ? formatJson({
+          incoming: selectedCall.request.incomingHeaders,
+          upstream: selectedCall.request.headers,
+        })
+        : tab === "response"
+          ? formatMaybeJson(
+            extractDisplayResponseBody(
+              selectedCall.provider,
+              selectedCall.response.mode,
+              selectedCall.response.body,
+            ),
+          )
+          : formatMaybeJson(selectedCall.response.body)
     : "";
 
   const comparePanelText = compareCall
     ? tab === "payload"
       ? formatPayloadForDisplay(compareCall.request.upstreamPayload, hidePayloadNoise)
       : tab === "headers"
-          ? formatJson({
-              incoming: compareCall.request.incomingHeaders,
-              upstream: compareCall.request.headers,
-            })
-          : tab === "response"
-            ? formatMaybeJson(
-                extractDisplayResponseBody(
-                  compareCall.provider,
-                  compareCall.response.mode,
-                  compareCall.response.body,
-                ),
-              )
-            : formatMaybeJson(compareCall.response.body)
+        ? formatJson({
+          incoming: compareCall.request.incomingHeaders,
+          upstream: compareCall.request.headers,
+        })
+        : tab === "response"
+          ? formatMaybeJson(
+            extractDisplayResponseBody(
+              compareCall.provider,
+              compareCall.response.mode,
+              compareCall.response.body,
+            ),
+          )
+          : formatMaybeJson(compareCall.response.body)
     : null;
 
   const deferredCurrentPanelText = useDeferredValue(currentPanelText);
@@ -744,13 +748,13 @@ export function HarnessViewerApp() {
                   setRelayConfig((current) =>
                     selectedProvider === "claude"
                       ? {
-                          ...current,
-                          claudeBaseUrl: event.target.value,
-                        }
+                        ...current,
+                        claudeBaseUrl: event.target.value,
+                      }
                       : {
-                          ...current,
-                          codexBaseUrl: event.target.value,
-                        },
+                        ...current,
+                        codexBaseUrl: event.target.value,
+                      },
                   )
                 }
               />
@@ -874,7 +878,7 @@ export function HarnessViewerApp() {
                         className={cn(
                           "cursor-pointer rounded-[18px] border border-[rgba(18,78,102,0.12)] bg-[rgba(255,255,255,0.7)] p-[14px] text-left transition duration-150 hover:-translate-y-px hover:border-[rgba(18,78,102,0.3)]",
                           call.id === selectedCall?.id &&
-                            "border-[rgba(18,78,102,0.36)] bg-[linear-gradient(180deg,rgba(18,78,102,0.12),rgba(18,78,102,0.06))]",
+                          "border-[rgba(18,78,102,0.36)] bg-[linear-gradient(180deg,rgba(18,78,102,0.12),rgba(18,78,102,0.06))]",
                         )}
                         key={call.id}
                         onClick={() => setSelectedCallId(call.id)}
@@ -942,37 +946,42 @@ export function HarnessViewerApp() {
 
                 {supportsDiff ? (
                   <div className={diffControlsClass}>
+
                     {tab === "payload" ? (
-                      <>
-                        <button
-                          aria-pressed={hidePayloadNoise}
-                          className={cn(
-                            toolbarTabBaseClass,
-                            "min-w-[172px] shrink-0 whitespace-nowrap text-center",
-                            hidePayloadNoise
-                              ? toolbarTabActiveClass
-                              : toolbarTabInactiveClass,
-                          )}
-                          onClick={() => setHidePayloadNoise((current) => !current)}
-                          type="button"
-                        >
-                          {hidePayloadNoise ? "Show noise fields" : "Hide noise fields"}
-                        </button>
-                        <button
-                          aria-pressed={truncatePayloadLines}
-                          className={cn(
-                            toolbarTabBaseClass,
-                            "min-w-[184px] shrink-0 whitespace-nowrap text-center",
-                            truncatePayloadLines
-                              ? toolbarTabActiveClass
-                              : toolbarTabInactiveClass,
-                          )}
-                          onClick={() => setTruncatePayloadLines((current) => !current)}
-                          type="button"
-                        >
-                          {truncatePayloadLines ? "Show full lines" : "Truncate long lines"}
-                        </button>
-                      </>
+                      <div className="flex shrink-0 flex-col items-end gap-2 max-[760px]:items-stretch">
+                        <div className="flex flex-wrap justify-end gap-2.5 max-[760px]:justify-stretch">
+                          <button
+                            aria-pressed={hidePayloadNoise}
+                            className={cn(
+                              toolbarTabBaseClass,
+                              "min-w-[172px] shrink-0 whitespace-nowrap text-center",
+                              hidePayloadNoise
+                                ? toolbarTabActiveClass
+                                : toolbarTabInactiveClass,
+                            )}
+                            onClick={() => setHidePayloadNoise((current) => !current)}
+                            type="button"
+                          >
+                            {hidePayloadNoise ? "Show noise fields" : "Hide noise fields"}
+                          </button>
+                          <button
+                            aria-pressed={truncatePayloadLines}
+                            className={cn(
+                              toolbarTabBaseClass,
+                              "min-w-[184px] shrink-0 whitespace-nowrap text-center",
+                              truncatePayloadLines
+                                ? toolbarTabActiveClass
+                                : toolbarTabInactiveClass,
+                            )}
+                            onClick={() => setTruncatePayloadLines((current) => !current)}
+                            type="button"
+                          >
+                            {truncatePayloadLines ? "Show full lines" : "Truncate long lines"}
+                          </button>
+                        </div>
+
+
+                      </div>
                     ) : null}
 
                     <div className={modeToggleClass} role="tablist" aria-label="Diff display mode">
@@ -1013,7 +1022,7 @@ export function HarnessViewerApp() {
                       <option value="custom">Diff vs custom call</option>
                       <option value="none">No diff</option>
                     </select>
- 
+
                     {compareMode === "custom" ? (
                       <select
                         className={compactInputClass}
@@ -1033,6 +1042,49 @@ export function HarnessViewerApp() {
                     ) : null}
                   </div>
                 ) : null}
+
+                {supportsDiff ? (
+                  <div className="flex flex-wrap justify-end gap-2.5 max-[760px]:justify-stretch">
+                    <button
+                      className={cn(
+                        toolbarTabBaseClass,
+                        "min-w-[154px] shrink-0 whitespace-nowrap text-center",
+                        displayMode === "all"
+                          ? toolbarTabInactiveClass
+                          : "cursor-not-allowed border-transparent bg-[rgba(18,78,102,0.04)] text-[#91a0aa] opacity-70",
+                      )}
+                      disabled={displayMode !== "all"}
+                      onClick={() =>
+                        setFoldCommand({
+                          action: "expand-all",
+                          nonce: (foldCommand?.nonce ?? 0) + 1,
+                        })
+                      }
+                      type="button"
+                    >
+                      Expand all
+                    </button>
+                    <button
+                      className={cn(
+                        toolbarTabBaseClass,
+                        "min-w-[158px] shrink-0 whitespace-nowrap text-center",
+                        displayMode === "all"
+                          ? toolbarTabInactiveClass
+                          : "cursor-not-allowed border-transparent bg-[rgba(18,78,102,0.04)] text-[#91a0aa] opacity-70",
+                      )}
+                      disabled={displayMode !== "all"}
+                      onClick={() =>
+                        setFoldCommand({
+                          action: "collapse-all",
+                          nonce: (foldCommand?.nonce ?? 0) + 1,
+                        })
+                      }
+                      type="button"
+                    >
+                      Collapse all
+                    </button>
+                  </div>
+                ) : null}
               </div>
 
               <div className="mb-4 rounded-[16px] border border-[rgba(18,78,102,0.1)] bg-[rgba(18,78,102,0.06)] px-[14px] py-3 text-[0.92rem] leading-[1.55] text-[#5f6e79]">
@@ -1043,6 +1095,7 @@ export function HarnessViewerApp() {
                 <DiffViewer
                   current={deferredCurrentPanelText}
                   displayMode={displayMode}
+                  foldCommand={tab === "payload" ? foldCommand : null}
                   onLineClick={tab === "payload" ? setExpandedPayloadLine : null}
                   previous={compareMode === "none" ? null : deferredComparePanelText}
                   currentLabel="Selected call"

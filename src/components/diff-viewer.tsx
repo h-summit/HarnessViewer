@@ -4,6 +4,8 @@ import {
   useEffect,
   useRef,
   useState,
+  useMemo,
+  useCallback,
   type ReactNode,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -12,7 +14,7 @@ import {
 import { diffLines } from "diff";
 
 import { cn } from "@/lib/cn";
-import { REDACTED_JSON_VALUE_MARKER } from "@/lib/json";
+import { REDACTED_JSON_VALUE_MARKER, tryParseTextAsJson } from "@/lib/json";
 
 interface DiffViewerProps {
   current: string;
@@ -22,6 +24,10 @@ interface DiffViewerProps {
   displayMode?: "changes" | "all";
   truncateLongLines?: boolean;
   truncationLimit?: number;
+  foldCommand?: {
+    action: "expand-all" | "collapse-all";
+    nonce: number;
+  } | null;
   onLineClick?: ((line: string) => void) | null;
 }
 
@@ -36,6 +42,22 @@ interface OverviewSegment {
   kind: "added" | "removed";
   start: number;
   length: number;
+}
+
+interface JsonFoldMeta {
+  endLine: number;
+  kind: "object" | "array";
+}
+
+interface JsonLineMeta {
+  path: string;
+  fold?: JsonFoldMeta;
+}
+
+interface JsonTreeModel {
+  lines: string[];
+  metaByLineNumber: Map<number, JsonLineMeta>;
+  foldStartLineByPath: Map<string, number>;
 }
 
 interface DiffGapRow {
@@ -57,10 +79,12 @@ const diffTableClass = "overflow-auto max-h-[min(78vh,1200px)]";
 const diffRowBaseClass = cn(
   "grid items-stretch text-[0.8rem] leading-[1.4]",
   monoTextClass,
-  "[grid-template-columns:40px_40px_16px_minmax(0,1fr)]",
-  "max-[760px]:[grid-template-columns:36px_36px_16px_minmax(0,1fr)]",
-  "max-[720px]:[grid-template-columns:34px_34px_14px_minmax(0,1fr)]",
+  "[grid-template-columns:24px_40px_40px_16px_minmax(0,1fr)]",
+  "max-[760px]:[grid-template-columns:22px_36px_36px_16px_minmax(0,1fr)]",
+  "max-[720px]:[grid-template-columns:20px_34px_34px_14px_minmax(0,1fr)]",
 );
+const diffFoldCellClass =
+  "flex items-center justify-center border-r border-[rgba(18,78,102,0.08)] bg-[rgba(18,78,102,0.03)] px-0.5 py-[6px]";
 const diffLineCellClass =
   "select-none border-r border-[rgba(18,78,102,0.08)] bg-[rgba(18,78,102,0.035)] px-1 py-[6px] text-right text-[0.7rem] leading-[1.3] text-[#6b7883]";
 const diffContentClass = cn(
@@ -109,6 +133,229 @@ type DiffLineToken =
       kind: "badge";
       label: "hidden";
     };
+
+interface FoldControl {
+  path: string;
+  isExpanded: boolean;
+}
+
+interface RowJsonInfo {
+  leftMeta: JsonLineMeta | null;
+  rightMeta: JsonLineMeta | null;
+  pathLabel: string | null;
+  foldControl: FoldControl | null;
+}
+
+interface RenderedRowItem {
+  key: string;
+  row: DiffRow;
+  sourceIndex: number;
+  jsonInfo: RowJsonInfo | null;
+}
+
+interface DiffLineRowProps {
+  leftNumber: number | null;
+  rightNumber: number | null;
+  marker: string;
+  text: string;
+  toneClass: string;
+  markerClass: string;
+  truncateLongLines: boolean;
+  truncationLimit: number;
+  jsonInfo: RowJsonInfo | null;
+  onToggleFold: ((path: string) => void) | null;
+  onLineClick: ((line: string) => void) | null | undefined;
+  rowRef?: ((node: HTMLDivElement | null) => void) | null;
+}
+
+function appendJsonPath(basePath: string, segment: string | number) {
+  if (typeof segment === "number") {
+    return `${basePath}[${segment}]`;
+  }
+
+  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(segment)
+    ? `${basePath}.${segment}`
+    : `${basePath}[${JSON.stringify(segment)}]`;
+}
+
+function buildJsonTreeModel(text: string): JsonTreeModel | null {
+  const parsed = tryParseTextAsJson(text);
+  if (parsed === null) {
+    return null;
+  }
+
+  const lines = text.split("\n");
+  const metaByLineNumber = new Map<number, JsonLineMeta>();
+  const foldStartLineByPath = new Map<string, number>();
+  let lineNumber = 1;
+
+  function assignLineMeta(path: string, fold?: JsonFoldMeta) {
+    metaByLineNumber.set(lineNumber, {
+      path,
+      fold,
+    });
+  }
+
+  function walk(value: unknown, path: string) {
+    if (Array.isArray(value)) {
+      if (value.length === 0) {
+        assignLineMeta(path);
+        lineNumber += 1;
+        return;
+      }
+
+      const startLine = lineNumber;
+      assignLineMeta(path, {
+        endLine: startLine,
+        kind: "array",
+      });
+      foldStartLineByPath.set(path, startLine);
+      lineNumber += 1;
+
+      value.forEach((entry, index) => {
+        walk(entry, appendJsonPath(path, index));
+      });
+
+      assignLineMeta(path);
+      const startMeta = metaByLineNumber.get(startLine);
+      if (startMeta?.fold) {
+        startMeta.fold.endLine = lineNumber;
+      }
+      lineNumber += 1;
+      return;
+    }
+
+    if (value && typeof value === "object") {
+      const entries = Object.entries(value);
+      if (entries.length === 0) {
+        assignLineMeta(path);
+        lineNumber += 1;
+        return;
+      }
+
+      const startLine = lineNumber;
+      assignLineMeta(path, {
+        endLine: startLine,
+        kind: "object",
+      });
+      foldStartLineByPath.set(path, startLine);
+      lineNumber += 1;
+
+      entries.forEach(([key, entry]) => {
+        walk(entry, appendJsonPath(path, key));
+      });
+
+      assignLineMeta(path);
+      const startMeta = metaByLineNumber.get(startLine);
+      if (startMeta?.fold) {
+        startMeta.fold.endLine = lineNumber;
+      }
+      lineNumber += 1;
+      return;
+    }
+
+    assignLineMeta(path);
+    lineNumber += 1;
+  }
+
+  walk(parsed, "$");
+
+  if (lineNumber - 1 !== lines.length) {
+    return null;
+  }
+
+  return {
+    lines,
+    metaByLineNumber,
+    foldStartLineByPath,
+  };
+}
+
+function collectFoldablePaths(...models: Array<JsonTreeModel | null>) {
+  const paths = new Set<string>();
+
+  for (const model of models) {
+    if (!model) {
+      continue;
+    }
+
+    for (const path of model.foldStartLineByPath.keys()) {
+      paths.add(path);
+    }
+  }
+
+  return Array.from(paths).sort();
+}
+
+function describeJsonPath(
+  leftMeta: JsonLineMeta | null,
+  rightMeta: JsonLineMeta | null,
+) {
+  if (rightMeta?.path && leftMeta?.path) {
+    if (rightMeta.path === leftMeta.path) {
+      return rightMeta.path;
+    }
+
+    return `${rightMeta.path} · previous ${leftMeta.path}`;
+  }
+
+  if (rightMeta?.path) {
+    return `${rightMeta.path} (current)`;
+  }
+
+  if (leftMeta?.path) {
+    return `${leftMeta.path} (previous)`;
+  }
+
+  return null;
+}
+
+function pickFoldControl(
+  leftMeta: JsonLineMeta | null,
+  rightMeta: JsonLineMeta | null,
+  collapsedPaths: ReadonlySet<string>,
+): FoldControl | null {
+  const activeMeta = rightMeta?.fold ? rightMeta : leftMeta?.fold ? leftMeta : null;
+  if (!activeMeta?.fold) {
+    return null;
+  }
+
+  return {
+    path: activeMeta.path,
+    isExpanded: !collapsedPaths.has(activeMeta.path),
+  };
+}
+
+function isLineInsideCollapsedBlock(
+  lineNumber: number | null,
+  model: JsonTreeModel | null,
+  collapsedPaths: ReadonlySet<string>,
+) {
+  if (!lineNumber || !model || collapsedPaths.size === 0) {
+    return false;
+  }
+
+  for (const collapsedPath of collapsedPaths) {
+    const collapsedStartLine = model.foldStartLineByPath.get(collapsedPath);
+    if (!collapsedStartLine) {
+      continue;
+    }
+
+    const collapsedMeta = model.metaByLineNumber.get(collapsedStartLine);
+    if (!collapsedMeta?.fold) {
+      continue;
+    }
+
+    if (
+      lineNumber > collapsedStartLine &&
+      lineNumber <= collapsedMeta.fold.endLine
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 function buildRows(previous: string, current: string): DiffRow[] {
   let leftNumber = 1;
@@ -369,19 +616,62 @@ function buildChangeWindows(rows: DiffRow[], contextRowCount: number): VisibleDi
   return visibleRows;
 }
 
-function renderDiffLineRow(
-  key: string,
-  leftNumber: number | null,
-  rightNumber: number | null,
-  marker: string,
-  text: string,
-  toneClass: string,
-  markerClass: string,
-  truncateLongLines: boolean,
-  truncationLimit: number,
-  onLineClick: ((line: string) => void) | null | undefined,
-) {
+function buildRenderedRows(
+  rows: DiffRow[],
+  currentModel: JsonTreeModel | null,
+  previousModel: JsonTreeModel | null,
+  collapsedPaths: ReadonlySet<string>,
+): RenderedRowItem[] {
+  return rows.flatMap((row, sourceIndex) => {
+    if (
+      isLineInsideCollapsedBlock(row.leftNumber, previousModel, collapsedPaths) ||
+      isLineInsideCollapsedBlock(row.rightNumber, currentModel, collapsedPaths)
+    ) {
+      return [];
+    }
+
+      const leftMeta =
+        row.leftNumber && previousModel
+          ? previousModel.metaByLineNumber.get(row.leftNumber) ?? null
+          : null;
+      const rightMeta =
+        row.rightNumber && currentModel
+          ? currentModel.metaByLineNumber.get(row.rightNumber) ?? null
+          : null;
+
+      return {
+        key: `${sourceIndex}-${row.leftNumber ?? "x"}-${row.rightNumber ?? "x"}-${row.text}`,
+        row,
+        sourceIndex,
+        jsonInfo:
+          leftMeta || rightMeta
+            ? {
+                leftMeta,
+                rightMeta,
+                pathLabel: describeJsonPath(leftMeta, rightMeta),
+                foldControl: pickFoldControl(leftMeta, rightMeta, collapsedPaths),
+              }
+            : null,
+      };
+    });
+}
+
+function DiffLineRow({
+  leftNumber,
+  rightNumber,
+  marker,
+  text,
+  toneClass,
+  markerClass,
+  truncateLongLines,
+  truncationLimit,
+  jsonInfo,
+  onToggleFold,
+  onLineClick,
+  rowRef = null,
+}: DiffLineRowProps) {
   const isInteractive = Boolean(onLineClick && text.trim());
+  const foldControl = jsonInfo?.foldControl ?? null;
 
   return (
     <div
@@ -396,7 +686,7 @@ function renderDiffLineRow(
         isInteractive &&
           "cursor-pointer transition duration-150 hover:bg-[rgba(18,78,102,0.07)] focus-visible:bg-[rgba(18,78,102,0.07)] focus-visible:outline-none",
       )}
-      key={key}
+      ref={rowRef ?? undefined}
       onClick={isInteractive ? () => onLineClick?.(text) : undefined}
       onKeyDown={
         isInteractive
@@ -406,6 +696,22 @@ function renderDiffLineRow(
       role={isInteractive ? "button" : undefined}
       tabIndex={isInteractive ? 0 : undefined}
     >
+      <div className={diffFoldCellClass}>
+        {foldControl ? (
+          <button
+            aria-label={foldControl.isExpanded ? "Collapse JSON block" : "Expand JSON block"}
+            className="inline-flex h-[16px] w-[16px] items-center justify-center rounded-[4px] text-[0.9rem] font-black leading-none text-[#124e66] transition duration-150 hover:bg-[rgba(18,78,102,0.12)] hover:text-[#0f3f52]"
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onToggleFold?.(foldControl.path);
+            }}
+            type="button"
+          >
+            {foldControl.isExpanded ? "▾" : "▸"}
+          </button>
+        ) : null}
+      </div>
       <div className={diffLineCellClass}>{leftNumber === null ? "" : leftNumber}</div>
       <div className={diffLineCellClass}>{rightNumber === null ? "" : rightNumber}</div>
       <div className={cn(diffLineCellClass, "text-center font-black", markerClass)}>
@@ -414,34 +720,6 @@ function renderDiffLineRow(
       <pre className={diffContentClass}>
         {renderDiffLineText(text, truncateLongLines, truncationLimit)}
       </pre>
-    </div>
-  );
-}
-
-function renderSingle(
-  text: string,
-  truncateLongLines: boolean,
-  truncationLimit: number,
-  onLineClick: ((line: string) => void) | null | undefined,
-) {
-  const lines = text.split("\n");
-
-  return (
-    <div className={diffTableClass}>
-      {lines.map((line, index) => (
-        renderDiffLineRow(
-          `${index}-${line}`,
-          index + 1,
-          index + 1,
-          " ",
-          line,
-          rowToneClass.plain,
-          markerToneClass.plain,
-          truncateLongLines,
-          truncationLimit,
-          onLineClick,
-        )
-      ))}
     </div>
   );
 }
@@ -458,7 +736,7 @@ function renderGapRow(key: string, omittedCount: number) {
       <div
         className={cn(
           diffLineCellClass,
-          "col-span-3 border-r border-[rgba(18,78,102,0.08)] bg-[rgba(18,78,102,0.05)] text-center font-bold tracking-[0.04em]",
+          "col-span-4 border-r border-[rgba(18,78,102,0.08)] bg-[rgba(18,78,102,0.05)] text-center font-bold tracking-[0.04em]",
         )}
       >
         ...
@@ -478,28 +756,156 @@ export function DiffViewer({
   displayMode = "all",
   truncateLongLines = false,
   truncationLimit = defaultTruncationLimit,
+  foldCommand = null,
   onLineClick = null,
 }: DiffViewerProps) {
   const scrollViewportRef = useRef<HTMLDivElement | null>(null);
   const overviewTrackRef = useRef<HTMLDivElement | null>(null);
+  const rowElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const activePointerIdRef = useRef<number | null>(null);
   const [viewportThumbStyle, setViewportThumbStyle] = useState({
     top: 0,
     height: 1,
   });
-  const rows = previous ? buildRows(previous, current) : [];
-  const visibleRows =
-    displayMode === "changes"
-      ? buildChangeWindows(rows, changesContextRows)
-      : rows.map((row, index) => ({
-          kind: "row" as const,
-          row,
-          sourceIndex: index,
-        }));
-  const showScrollOverview = displayMode === "all" && rows.length > 0;
-  const overviewSegments = showScrollOverview ? buildOverviewSegments(rows) : [];
+  const [stickyPathLabel, setStickyPathLabel] = useState<string | null>(null);
+  const [collapseState, setCollapseState] = useState<{
+    current: string;
+    previous: string | null;
+    displayMode: "changes" | "all";
+    commandNonce: number;
+    overrides: Record<string, boolean>;
+  }>({
+    current,
+    previous: previous ?? null,
+    displayMode,
+    commandNonce: foldCommand?.nonce ?? 0,
+    overrides: {},
+  });
+  const collapseStateCurrent = collapseState.current;
+  const collapseStatePrevious = collapseState.previous;
+  const collapseStateDisplayMode = collapseState.displayMode;
+  const collapseStateCommandNonce = collapseState.commandNonce;
+  const collapseStateOverrides = collapseState.overrides;
+  const rows = useMemo(
+    () => (previous ? buildRows(previous, current) : []),
+    [current, previous],
+  );
+  const currentOnlyRows = useMemo(
+    () =>
+      current.split("\n").map((line, index) => ({
+        kind: "unchanged" as const,
+        leftNumber: index + 1,
+        rightNumber: index + 1,
+        text: line,
+      })),
+    [current],
+  );
+  const currentModel = useMemo(
+    () => (displayMode === "all" ? buildJsonTreeModel(current) : null),
+    [current, displayMode],
+  );
+  const previousModel = useMemo(
+    () =>
+      displayMode === "all" && previous ? buildJsonTreeModel(previous) : null,
+    [displayMode, previous],
+  );
+  const allFoldablePaths = useMemo(
+    () => collectFoldablePaths(currentModel, previousModel),
+    [currentModel, previousModel],
+  );
+  const baselineCollapsedPaths = useMemo(
+    () =>
+      foldCommand?.action === "collapse-all"
+        ? new Set(allFoldablePaths)
+        : new Set<string>(),
+    [allFoldablePaths, foldCommand?.action],
+  );
+  const fullRenderedRows = useMemo(
+    () => {
+      const activeCollapsedPaths = new Set(baselineCollapsedPaths);
+      const canApplyOverrides =
+        collapseStateCurrent === current &&
+        collapseStatePrevious === (previous ?? null) &&
+        collapseStateDisplayMode === displayMode &&
+        collapseStateCommandNonce === (foldCommand?.nonce ?? 0);
 
-  function updateViewportThumb() {
+      if (canApplyOverrides) {
+        for (const [path, isCollapsed] of Object.entries(collapseStateOverrides)) {
+          if (isCollapsed) {
+            activeCollapsedPaths.add(path);
+          } else {
+            activeCollapsedPaths.delete(path);
+          }
+        }
+      }
+
+      return previous
+        ? buildRenderedRows(rows, currentModel, previousModel, activeCollapsedPaths)
+        : buildRenderedRows(currentOnlyRows, currentModel, null, activeCollapsedPaths);
+    },
+    [
+      baselineCollapsedPaths,
+      collapseStateCurrent,
+      collapseStateCommandNonce,
+      collapseStateDisplayMode,
+      collapseStateOverrides,
+      collapseStatePrevious,
+      current,
+      currentModel,
+      currentOnlyRows,
+      displayMode,
+      foldCommand?.nonce,
+      previous,
+      previousModel,
+      rows,
+    ],
+  );
+  const changeRows = useMemo(
+    () => buildChangeWindows(rows, changesContextRows),
+    [rows],
+  );
+  const showScrollOverview =
+    Boolean(previous) && displayMode === "all" && fullRenderedRows.length > 0;
+  const overviewSegments = showScrollOverview
+    ? buildOverviewSegments(fullRenderedRows.map((item) => item.row))
+    : [];
+  const showStickyPath =
+    displayMode === "all" &&
+    fullRenderedRows.some((item) => Boolean(item.jsonInfo?.pathLabel));
+
+  const toggleFold = useCallback(
+    (path: string) => {
+      setCollapseState((state) => {
+        const stateMatchesCurrentView =
+          state.current === current &&
+          state.previous === (previous ?? null) &&
+          state.displayMode === displayMode &&
+          state.commandNonce === (foldCommand?.nonce ?? 0);
+        const nextOverrides = stateMatchesCurrentView ? { ...state.overrides } : {};
+        const nextCollapsed = fullRenderedRows.some(
+          (item) => item.jsonInfo?.foldControl?.path === path && item.jsonInfo.foldControl.isExpanded,
+        );
+        const baselineCollapsed = baselineCollapsedPaths.has(path);
+
+        if (nextCollapsed === baselineCollapsed) {
+          delete nextOverrides[path];
+        } else {
+          nextOverrides[path] = nextCollapsed;
+        }
+
+        return {
+          current,
+          previous: previous ?? null,
+          displayMode,
+          commandNonce: foldCommand?.nonce ?? 0,
+          overrides: nextOverrides,
+        };
+      });
+    },
+    [baselineCollapsedPaths, current, displayMode, foldCommand?.nonce, fullRenderedRows, previous],
+  );
+
+  const updateViewportThumb = useCallback(() => {
     const element = scrollViewportRef.current;
     if (!element) {
       return;
@@ -522,7 +928,58 @@ export function DiffViewer({
       top: nextTop,
       height: nextHeight,
     });
-  }
+  }, []);
+
+  const updateStickyPath = useCallback(() => {
+    if (!showStickyPath) {
+      setStickyPathLabel(null);
+      return;
+    }
+
+    const viewport = scrollViewportRef.current;
+    if (!viewport) {
+      return;
+    }
+
+    let nextPath = fullRenderedRows[0]?.jsonInfo?.pathLabel ?? null;
+    const threshold = viewport.scrollTop + 6;
+
+    for (const item of fullRenderedRows) {
+      const element = rowElementsRef.current.get(item.key);
+      if (!element) {
+        continue;
+      }
+
+      if (element.offsetTop <= threshold) {
+        nextPath = item.jsonInfo?.pathLabel ?? nextPath;
+        continue;
+      }
+
+      break;
+    }
+
+    setStickyPathLabel(nextPath);
+  }, [fullRenderedRows, showStickyPath]);
+
+  const updateViewportState = useCallback(() => {
+    if (showScrollOverview) {
+      updateViewportThumb();
+    }
+    if (showStickyPath) {
+      updateStickyPath();
+    }
+  }, [showScrollOverview, showStickyPath, updateStickyPath, updateViewportThumb]);
+
+  const handleRowElementRef = useCallback(
+    (key: string, node: HTMLDivElement | null) => {
+      if (node) {
+        rowElementsRef.current.set(key, node);
+      } else {
+        rowElementsRef.current.delete(key);
+      }
+    },
+    [],
+  );
 
   function scrollViewportFromTrackPointer(clientY: number) {
     const viewport = scrollViewportRef.current;
@@ -580,7 +1037,7 @@ export function DiffViewer({
 
   useEffect(() => {
     const frameId = window.requestAnimationFrame(() => {
-      updateViewportThumb();
+      updateViewportState();
     });
 
     const element = scrollViewportRef.current;
@@ -591,21 +1048,112 @@ export function DiffViewer({
     }
 
     const resizeObserver = new ResizeObserver(() => {
-      updateViewportThumb();
+      updateViewportState();
     });
 
     resizeObserver.observe(element);
-    window.addEventListener("resize", updateViewportThumb);
+    window.addEventListener("resize", updateViewportState);
 
     return () => {
       window.cancelAnimationFrame(frameId);
       resizeObserver.disconnect();
-      window.removeEventListener("resize", updateViewportThumb);
+      window.removeEventListener("resize", updateViewportState);
     };
-  }, [current, previous, displayMode, truncateLongLines, truncationLimit]);
+  }, [
+    current,
+    previous,
+    displayMode,
+    truncateLongLines,
+    truncationLimit,
+    showScrollOverview,
+    showStickyPath,
+    fullRenderedRows,
+    updateViewportState,
+  ]);
+
+  const scrollableContent = (
+    <div
+      className={cn(
+        diffTableClass,
+        "min-w-0 flex-1",
+        showScrollOverview && hiddenNativeScrollbarClass,
+      )}
+      onScroll={showScrollOverview || showStickyPath ? updateViewportState : undefined}
+      ref={scrollViewportRef}
+    >
+      {showStickyPath && stickyPathLabel ? (
+        <div className="sticky top-0 z-[1] border-b border-[rgba(18,78,102,0.08)] bg-[linear-gradient(180deg,rgba(255,252,246,0.98)_0%,rgba(255,252,246,0.92)_100%)] px-2.5 py-2 text-[0.72rem] font-bold tracking-[0.04em] text-[#4f6472] backdrop-blur-[6px]">
+          {stickyPathLabel}
+        </div>
+      ) : null}
+
+      {!previous && fullRenderedRows.length === 0 ? (
+        <div className="grid min-h-[140px] place-items-center gap-2 p-4 text-center text-[#5f6e79]">
+          <strong className="m-0">No payload lines available.</strong>
+        </div>
+      ) : previous && displayMode === "changes" && changeRows.length === 0 ? (
+        <div className="grid min-h-[140px] place-items-center gap-2 p-4 text-center text-[#5f6e79]">
+          <strong className="m-0">No differences in this view.</strong>
+          <p className="m-0">Switch to full content to inspect the complete payload.</p>
+        </div>
+      ) : previous && displayMode === "changes" ? (
+        changeRows.map((item, index) => {
+          if (item.kind === "gap") {
+            return renderGapRow(`gap-${index}-${item.omittedCount}`, item.omittedCount);
+          }
+
+          const { row, sourceIndex } = item;
+          return (
+            <DiffLineRow
+              key={`${sourceIndex}-${row.leftNumber ?? "x"}-${row.rightNumber ?? "x"}-${row.text}`}
+              leftNumber={row.leftNumber}
+              marker={row.kind === "added" ? "+" : row.kind === "removed" ? "-" : " "}
+              markerClass={markerToneClass[row.kind]}
+              jsonInfo={null}
+              onLineClick={onLineClick}
+              onToggleFold={null}
+              rightNumber={row.rightNumber}
+              text={row.text}
+              toneClass={rowToneClass[row.kind]}
+              truncateLongLines={truncateLongLines}
+              truncationLimit={truncationLimit}
+            />
+          );
+        })
+      ) : (
+        fullRenderedRows.map((item) =>
+          <DiffLineRow
+            key={item.key}
+            leftNumber={item.row.leftNumber}
+            marker={
+              previous
+                ? item.row.kind === "added"
+                  ? "+"
+                  : item.row.kind === "removed"
+                    ? "-"
+                    : " "
+                : " "
+            }
+            markerClass={previous ? markerToneClass[item.row.kind] : markerToneClass.plain}
+            jsonInfo={item.jsonInfo}
+            onLineClick={onLineClick}
+            onToggleFold={toggleFold}
+            rightNumber={item.row.rightNumber}
+            rowRef={(node) => {
+              handleRowElementRef(item.key, node);
+            }}
+            text={item.row.text}
+            toneClass={previous ? rowToneClass[item.row.kind] : rowToneClass.plain}
+            truncateLongLines={truncateLongLines}
+            truncationLimit={truncationLimit}
+          />,
+        )
+      )}
+    </div>
+  );
 
   if (!previous) {
-    return renderSingle(current, truncateLongLines, truncationLimit, onLineClick);
+    return scrollableContent;
   }
 
   return (
@@ -615,42 +1163,7 @@ export function DiffViewer({
         <span>{currentLabel}</span>
       </div>
       <div className="flex items-stretch gap-0">
-        <div
-          className={cn(
-            diffTableClass,
-            "min-w-0 flex-1",
-            showScrollOverview && hiddenNativeScrollbarClass,
-          )}
-          onScroll={showScrollOverview ? updateViewportThumb : undefined}
-          ref={scrollViewportRef}
-        >
-          {visibleRows.length === 0 ? (
-            <div className="grid min-h-[140px] place-items-center gap-2 p-4 text-center text-[#5f6e79]">
-              <strong className="m-0">No differences in this view.</strong>
-              <p className="m-0">Switch to full content to inspect the complete payload.</p>
-            </div>
-          ) : (
-            visibleRows.map((item, index) => {
-              if (item.kind === "gap") {
-                return renderGapRow(`gap-${index}-${item.omittedCount}`, item.omittedCount);
-              }
-
-              const { row, sourceIndex } = item;
-              return renderDiffLineRow(
-                `${sourceIndex}-${row.leftNumber ?? "x"}-${row.rightNumber ?? "x"}-${row.text}`,
-                row.leftNumber,
-                row.rightNumber,
-                row.kind === "added" ? "+" : row.kind === "removed" ? "-" : " ",
-                row.text,
-                rowToneClass[row.kind],
-                markerToneClass[row.kind],
-                truncateLongLines,
-                truncationLimit,
-                onLineClick,
-              );
-            })
-          )}
-        </div>
+        {scrollableContent}
 
         {showScrollOverview ? (
           <div className="flex w-4 shrink-0 items-stretch justify-center border-l border-[rgba(18,78,102,0.08)] bg-[rgba(18,78,102,0.025)] py-1">
@@ -666,8 +1179,11 @@ export function DiffViewer({
               ref={overviewTrackRef}
             >
               {overviewSegments.map((segment, index) => {
-                const top = (segment.start / rows.length) * 100;
-                const height = Math.max((segment.length / rows.length) * 100, 0.7);
+                const top = (segment.start / fullRenderedRows.length) * 100;
+                const height = Math.max(
+                  (segment.length / fullRenderedRows.length) * 100,
+                  0.7,
+                );
 
                 return (
                   <div
